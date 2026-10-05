@@ -1,0 +1,445 @@
+{% extends "base.html" %}
+
+{% block title %}New Dubbing - DubSync AI{% endblock %}
+
+{% block content %}
+<div class="container py-4 py-md-5" style="min-height: 85vh;">
+    <!-- Headline -->
+    <div class="row mb-4">
+        <div class="col-lg-8 mx-auto text-center">
+            <div class="badge bg-primary bg-opacity-10 border border-primary border-opacity-20 text-gradient-primary px-3 py-2 rounded-pill mb-3">
+                <i class="bi bi-stars me-1"></i> Autonomous AI Video Dubbing
+            </div>
+            <h1 class="text-white mb-2 fs-2 fs-md-1"><span class="text-gradient-primary">New Dubbing</span> Studio</h1>
+            <p class="text-muted-custom small fs-md-6">Upload a local English video or import from YouTube, Instagram, Facebook, or direct URL with neural lip-sync.</p>
+        </div>
+    </div>
+
+    <!-- Upload & Parameters Container -->
+    <div class="row">
+        <div class="col-lg-8 mx-auto">
+            <div class="glass-card p-4 p-md-5">
+                <!-- Client-Side Alert Banner -->
+                <div id="uploadErrorAlert" class="alert alert-danger d-none mb-4 py-2 small" role="alert">
+                    <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                    <span id="uploadErrorText"></span>
+                </div>
+
+                <form id="dubbingForm" method="POST" action="{{ url_for('dubbing.upload_page') }}" enctype="multipart/form-data">
+                    <input type="hidden" id="inputMode" name="input_mode" value="file">
+                    
+                    <!-- 1. Source Selection Mode (Dual Tabs) -->
+                    <div class="mb-4">
+                        <label class="form-label text-white-50 small fw-bold text-uppercase mb-2">1. Choose Input Method</label>
+                        <ul class="nav nav-pills nav-fill mb-3 p-1 rounded-pill" style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);" role="tablist">
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link active rounded-pill text-white fw-semibold small py-2" id="upload-tab-btn" data-bs-toggle="pill" data-bs-target="#upload-tab-pane" type="button" role="tab">
+                                    <i class="bi bi-cloud-arrow-up-fill me-2"></i> Upload Video
+                                </button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link rounded-pill text-white fw-semibold small py-2" id="url-tab-btn" data-bs-toggle="pill" data-bs-target="#url-tab-pane" type="button" role="tab">
+                                    <i class="bi bi-link-45deg me-2"></i> Import from URL
+                                </button>
+                            </li>
+                        </ul>
+
+                        <div class="tab-content" id="inputTabContent">
+                            <!-- Tab A: Local File Upload -->
+                            <div class="tab-pane fade show active" id="upload-tab-pane" role="tabpanel">
+                                <div id="dropZone" class="upload-zone text-center p-4 p-md-5 cursor-pointer rounded-4" style="border: 2px dashed rgba(255,255,255,0.15); background: rgba(0,0,0,0.2); transition: all 0.2s ease;">
+                                    <input type="file" id="videoFileInput" name="video" accept=".mp4,.webm,.mov,.mkv,.avi,video/mp4,video/webm,video/quicktime,video/x-matroska,video/x-msvideo" class="d-none">
+                                    
+                                    <div id="dropZoneDefault">
+                                        <div class="mb-3">
+                                            <i class="bi bi-cloud-arrow-up-fill text-gradient-primary" style="font-size: 3.5rem;"></i>
+                                        </div>
+                                        <h5 class="text-white mb-1 fs-5">Drag & drop your English video here</h5>
+                                        <p class="text-muted-custom small mb-2">Supports MP4, WebM, MOV, MKV (Maximum video duration: <strong>25 minutes</strong>)</p>
+                                        <div class="badge bg-info bg-opacity-10 text-info border border-info border-opacity-25 px-3 py-1 rounded-pill mb-3 small">
+                                            <i class="bi bi-clock-history me-1"></i> Videos up to 25 minutes are supported (Automatic 10+10+5 min segmentation)
+                                        </div>
+                                        <div>
+                                            <button type="button" class="btn btn-outline-info btn-sm px-4 rounded-pill" onclick="document.getElementById('videoFileInput').click()">
+                                                <i class="bi bi-folder2-open me-2"></i> Browse Computer
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <!-- Selected File Preview Info -->
+                                    <div id="dropZoneSelected" class="d-none text-center">
+                                        <div class="mb-2">
+                                            <i class="bi bi-file-earmark-play-fill text-success" style="font-size: 3rem;"></i>
+                                        </div>
+                                        <h6 class="text-white mb-1" id="selectedFileName">filename.mp4</h6>
+                                        <span class="badge bg-dark border border-secondary text-white-50 mb-3" id="selectedFileSize">0.0 MB</span>
+                                        <div>
+                                            <button type="button" class="btn btn-sm btn-outline-light rounded-pill px-3" onclick="clearSelectedFile(event)">
+                                                <i class="bi bi-x-circle me-1"></i> Change File
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Tab B: Video URL Ingestion -->
+                            <div class="tab-pane fade" id="url-tab-pane" role="tabpanel">
+                                <div class="p-4 rounded-4" style="border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2);">
+                                    <label class="form-label text-white small fw-bold mb-2">Video URL</label>
+                                    <div class="input-group mb-2">
+                                        <span class="input-group-text bg-dark border-secondary text-white-50"><i class="bi bi-link"></i></span>
+                                        <input type="url" id="videoUrlInput" name="video_url" class="form-control bg-dark text-white border-secondary" placeholder="https://www.youtube.com/watch?v=... or Instagram / Facebook / Direct URL">
+                                        <button type="button" id="checkUrlBtn" class="btn btn-info px-4 fw-semibold">
+                                            <i class="bi bi-search me-1"></i> Check URL
+                                        </button>
+                                    </div>
+
+                                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                                        <span class="text-muted-custom small" style="font-size: 11px;">
+                                            <i class="bi bi-check-circle-fill text-success me-1"></i> Supported: <strong>YouTube</strong> • <strong>Instagram</strong> • <strong>Facebook</strong> • <strong>Direct video URL (.mp4, .webm, .mov, .mkv)</strong>
+                                        </span>
+                                    </div>
+
+                                    <!-- URL Validation / Preview Card -->
+                                    <div id="urlPreviewCard" class="d-none p-3 rounded-3" style="background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.25);">
+                                        <div class="d-flex align-items-start gap-3">
+                                            <div class="text-success fs-3 mt-1">
+                                                <i class="bi bi-check-circle-fill"></i>
+                                            </div>
+                                            <div class="flex-grow-1">
+                                                <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-1">
+                                                    <h6 class="text-white mb-0 fw-bold" id="urlVideoTitle">Video Title</h6>
+                                                    <span class="badge bg-success bg-opacity-25 text-success" id="urlProviderBadge">YouTube</span>
+                                                </div>
+                                                <div class="d-flex gap-3 text-muted-custom small" style="font-size: 12px;">
+                                                    <span><i class="bi bi-clock me-1 text-info"></i> Duration: <strong class="text-white" id="urlDurationDisplay">--s</strong></span>
+                                                    <span><i class="bi bi-aspect-ratio me-1 text-info"></i> Resolution: <strong class="text-white" id="urlResolutionDisplay">--</strong></span>
+                                                    <span><i class="bi bi-shield-check me-1 text-success"></i> Status: <strong class="text-success">Verified & Ready</strong></span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 2. Source Language Specification Note -->
+                    <div class="mb-4 p-3 rounded-3" style="background: rgba(13, 202, 240, 0.05); border: 1px solid rgba(13, 202, 240, 0.2);">
+                        <div class="d-flex align-items-start gap-3">
+                            <i class="bi bi-info-circle-fill text-info fs-5 mt-1"></i>
+                            <div>
+                                <h6 class="text-white mb-1 small fw-bold">Supported Source Language: English Only</h6>
+                                <p class="text-muted-custom small mb-0" style="font-size: 12px;">
+                                    The pipeline accepts English audio with native support for <strong>American English</strong>, <strong>British English</strong>, and <strong>Indian English</strong> accents. Non-English audio will be safely rejected at the ASR gate.
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 3. Target Language & Accent Selectors -->
+                    <div class="row g-3 mb-4">
+                        <div class="col-md-6">
+                            <label class="form-label text-white-50 small fw-bold text-uppercase mb-2">2. Target Dubbing Language</label>
+                            <select id="targetLanguage" name="target_language" class="form-select bg-dark border-secondary text-white py-2" required>
+                                <option value="hi" selected>Hindi (हिंदी)</option>
+                                <option value="kn">Kannada (ಕನ್ನಡ)</option>
+                            </select>
+                            <small class="text-white-50 d-block mt-1" style="font-size: 11px;">Select the language to translate and synthesize.</small>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label class="form-label text-white-50 small fw-bold text-uppercase mb-2">Source Accent Guidance (Optional)</label>
+                            <select id="sourceAccent" name="source_accent" class="form-select bg-dark border-secondary text-white py-2">
+                                <option value="indian" selected>Indian English</option>
+                                <option value="american">American English</option>
+                                <option value="british">British English</option>
+                                <option value="universal">Universal / Global</option>
+                            </select>
+                            <small class="text-white-50 d-block mt-1" style="font-size: 11px;">Assists acoustic phoneme recognition.</small>
+                        </div>
+                    </div>
+
+                    <!-- 4. Processing Quality Profile Selector -->
+                    <div class="mb-4 p-3 rounded-3" style="background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.1);">
+                        <label class="form-label text-white-50 small fw-bold text-uppercase mb-2">
+                            <i class="bi bi-speedometer2 text-warning me-1"></i> 3. Processing Quality Profile
+                        </label>
+                        <div class="row g-2">
+                            <div class="col-md-4">
+                                <div class="form-check p-0">
+                                    <input class="btn-check" type="radio" name="quality_profile" id="profileStandard" value="standard" checked>
+                                    <label class="btn btn-outline-light text-start w-100 p-3 rounded-3 h-100 border-secondary" for="profileStandard" style="transition: all 0.2s;">
+                                        <div class="d-flex align-items-center justify-content-between mb-1">
+                                            <strong class="text-white small"><i class="bi bi-badge-hd text-info me-1"></i> Standard HD</strong>
+                                            <span class="badge bg-success bg-opacity-25 text-success" style="font-size: 10px;">Recommended</span>
+                                        </div>
+                                        <div class="text-white-50" style="font-size: 11px;">720p HD @ Source FPS</div>
+                                        <div class="text-info x-small mt-1" style="font-size: 10px;">Sharp Lips & Clear 160k Audio</div>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="form-check p-0">
+                                    <input class="btn-check" type="radio" name="quality_profile" id="profileFast" value="fast">
+                                    <label class="btn btn-outline-light text-start w-100 p-3 rounded-3 h-100 border-secondary" for="profileFast" style="transition: all 0.2s;">
+                                        <div class="d-flex align-items-center justify-content-between mb-1">
+                                            <strong class="text-white small"><i class="bi bi-lightning-charge-fill text-warning me-1"></i> Fast</strong>
+                                            <span class="badge bg-dark text-white-50" style="font-size: 10px;">Rapid</span>
+                                        </div>
+                                        <div class="text-white-50" style="font-size: 11px;">360p @ 15 FPS</div>
+                                        <div class="text-white-50 x-small mt-1" style="font-size: 10px;">Low-power fast preview</div>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="form-check p-0">
+                                    <input class="btn-check" type="radio" name="quality_profile" id="profileHigh" value="high">
+                                    <label class="btn btn-outline-light text-start w-100 p-3 rounded-3 h-100 border-secondary" for="profileHigh" style="transition: all 0.2s;">
+                                        <div class="d-flex align-items-center justify-content-between mb-1">
+                                            <strong class="text-white small"><i class="bi bi-gem text-primary me-1"></i> High Quality</strong>
+                                            <span class="badge bg-dark text-white-50" style="font-size: 10px;">Studio</span>
+                                        </div>
+                                        <div class="text-white-50" style="font-size: 11px;">1080p @ Source FPS</div>
+                                        <div class="text-white-50 x-small mt-1" style="font-size: 10px;">Maximum Studio Fidelity</div>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                        <small class="text-muted-custom d-block mt-2" style="font-size: 11px;">
+                            All profiles execute real neural Wav2Lip lip-sync with strict master audio verification.
+                        </small>
+                    </div>
+
+                    <!-- 5. Submit Action Button -->
+                    <div class="text-center pt-2">
+                        <button type="submit" id="startDubbingBtn" class="btn btn-primary-custom btn-lg w-100 py-3 fw-bold d-inline-flex align-items-center justify-content-center gap-2 shadow">
+                            <i class="bi bi-play-circle-fill fs-5"></i> START DUBBING
+                        </button>
+                        <p class="text-muted-custom small mt-2 mb-0" style="font-size: 11px;">
+                            By starting, your video is securely processed in an isolated workspace.
+                        </p>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const fileInput = document.getElementById('videoFileInput');
+    const videoUrlInput = document.getElementById('videoUrlInput');
+    const inputMode = document.getElementById('inputMode');
+    const dropZone = document.getElementById('dropZone');
+    const dropZoneDefault = document.getElementById('dropZoneDefault');
+    const dropZoneSelected = document.getElementById('dropZoneSelected');
+    const selectedFileName = document.getElementById('selectedFileName');
+    const selectedFileSize = document.getElementById('selectedFileSize');
+    const errorAlert = document.getElementById('uploadErrorAlert');
+    const errorText = document.getElementById('uploadErrorText');
+    const dubbingForm = document.getElementById('dubbingForm');
+    const startBtn = document.getElementById('startDubbingBtn');
+    const checkUrlBtn = document.getElementById('checkUrlBtn');
+    const urlPreviewCard = document.getElementById('urlPreviewCard');
+    const urlVideoTitle = document.getElementById('urlVideoTitle');
+    const urlProviderBadge = document.getElementById('urlProviderBadge');
+    const urlDurationDisplay = document.getElementById('urlDurationDisplay');
+    const urlResolutionDisplay = document.getElementById('urlResolutionDisplay');
+
+    const uploadTabBtn = document.getElementById('upload-tab-btn');
+    const urlTabBtn = document.getElementById('url-tab-btn');
+
+    const MAX_SIZE_BYTES = 50 * 1024 * 1024; // 50MB
+    const ALLOWED_EXTS = ['mp4', 'webm', 'mov', 'mkv', 'avi'];
+
+    uploadTabBtn.addEventListener('click', function() {
+        inputMode.value = 'file';
+        videoUrlInput.value = '';
+        urlPreviewCard.classList.add('d-none');
+        hideError();
+    });
+
+    urlTabBtn.addEventListener('click', function() {
+        inputMode.value = 'url';
+        fileInput.value = '';
+        dropZoneSelected.classList.add('d-none');
+        dropZoneDefault.classList.remove('d-none');
+        hideError();
+    });
+
+    function showError(msg) {
+        errorText.textContent = msg;
+        errorAlert.classList.remove('d-none');
+    }
+
+    function hideError() {
+        errorAlert.classList.add('d-none');
+        errorText.textContent = '';
+    }
+
+    function handleFile(file) {
+        hideError();
+        if (!file) return;
+
+        const ext = file.name.split('.').pop().toLowerCase();
+        if (!ALLOWED_EXTS.includes(ext)) {
+            showError('Invalid file format. Supported formats: MP4, WebM, MOV, MKV, AVI.');
+            fileInput.value = '';
+            return;
+        }
+
+        if (file.size > MAX_SIZE_BYTES) {
+            showError('File size exceeds the 50MB limit. Please upload a smaller video.');
+            fileInput.value = '';
+            return;
+        }
+
+        selectedFileName.textContent = file.name;
+        selectedFileSize.textContent = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
+        dropZoneDefault.classList.add('d-none');
+        dropZoneSelected.classList.remove('d-none');
+    }
+
+    window.clearSelectedFile = function(e) {
+        if (e) e.stopPropagation();
+        fileInput.value = '';
+        dropZoneSelected.classList.add('d-none');
+        dropZoneDefault.classList.remove('d-none');
+        hideError();
+    };
+
+    fileInput.addEventListener('change', function() {
+        if (this.files && this.files[0]) {
+            handleFile(this.files[0]);
+        }
+    });
+
+    // Drag and drop listeners
+    ['dragenter', 'dragover'].forEach(eventName => {
+        dropZone.addEventListener(eventName, function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            dropZone.style.borderColor = 'var(--primary)';
+            dropZone.style.background = 'rgba(34, 197, 94, 0.05)';
+        }, false);
+    });
+
+    ['dragleave', 'drop'].forEach(eventName => {
+        dropZone.addEventListener(eventName, function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            dropZone.style.borderColor = 'rgba(255,255,255,0.15)';
+            dropZone.style.background = 'rgba(0,0,0,0.2)';
+        }, false);
+    });
+
+    dropZone.addEventListener('drop', function(e) {
+        const dt = e.dataTransfer;
+        const files = dt.files;
+        if (files && files.length > 0) {
+            fileInput.files = files;
+            handleFile(files[0]);
+        }
+    });
+
+    // Check URL button click handler
+    checkUrlBtn.addEventListener('click', async function() {
+        const url = videoUrlInput.value.trim();
+        if (!url) {
+            showError('Please enter a video URL to check.');
+            return;
+        }
+
+        hideError();
+        checkUrlBtn.disabled = true;
+        checkUrlBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Checking...';
+
+        try {
+            const res = await fetch('/api/video/check-url', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: url })
+            });
+            const data = await res.json();
+
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || 'Unable to inspect video from the provided URL.');
+            }
+
+            const meta = data.metadata;
+            urlVideoTitle.textContent = meta.title || meta.original_filename || 'Online Video';
+            urlProviderBadge.textContent = (meta.provider || 'Direct').toUpperCase();
+            urlDurationDisplay.textContent = meta.duration_seconds > 0 ? (meta.duration_seconds.toFixed(1) + 's') : 'Variable';
+            urlResolutionDisplay.textContent = (meta.resolution && meta.resolution[0] > 0) ? (meta.resolution[0] + 'x' + meta.resolution[1]) : 'HD';
+
+            urlPreviewCard.classList.remove('d-none');
+        } catch (err) {
+            urlPreviewCard.classList.add('d-none');
+            showError(err.message || 'Unable to import this video from the provided URL. The video may be private, restricted, protected, or unsupported.');
+        } finally {
+            checkUrlBtn.disabled = false;
+            checkUrlBtn.innerHTML = '<i class="bi bi-search me-1"></i> Check URL';
+        }
+    });
+
+    // Form submission with AJAX for smooth transition
+    dubbingForm.addEventListener('submit', async function(e) {
+        e.preventDefault();
+        hideError();
+
+        const mode = inputMode.value;
+        const formData = new FormData(dubbingForm);
+        formData.set('input_mode', mode);
+
+        if (mode === 'file') {
+            if (!fileInput.files || fileInput.files.length === 0) {
+                showError('Please select a video file to dub.');
+                return;
+            }
+            const file = fileInput.files[0];
+            if (file.size > MAX_SIZE_BYTES) {
+                showError('File size exceeds 50MB maximum limit.');
+                return;
+            }
+            // Remove video_url from payload
+            formData.delete('video_url');
+        } else {
+            const url = videoUrlInput.value.trim();
+            if (!url) {
+                showError('Please enter a video URL to import.');
+                return;
+            }
+            // Remove video file from payload
+            formData.delete('video');
+        }
+
+        startBtn.disabled = true;
+        startBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span> Initializing Pipeline...';
+
+        try {
+            const response = await fetch("{{ url_for('dubbing.upload_page') }}", {
+                method: 'POST',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                body: formData
+            });
+
+            const data = await response.json();
+            if (!response.ok || !data.success) {
+                throw new Error(data.error || 'Failed to initialize dubbing pipeline.');
+            }
+
+            if (data.redirect_url) {
+                window.location.href = data.redirect_url;
+            } else if (data.job_id) {
+                window.location.href = '/processing/' + data.job_id;
+            }
+        } catch (err) {
+            startBtn.disabled = false;
+            startBtn.innerHTML = '<i class="bi bi-play-circle-fill fs-5"></i> START DUBBING';
+            showError(err.message || 'An error occurred while submitting your job.');
+        }
+    });
+});
+</script>
+{% endblock %}

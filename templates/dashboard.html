@@ -1,0 +1,353 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard - DubSync AI{% endblock %}
+
+{% block content %}
+<div class="container py-4 py-md-5" style="min-height: 80vh;">
+    <!-- Welcome Banner -->
+    <div class="glass-card p-4 p-md-5 mb-4 position-relative overflow-hidden">
+        <div class="row align-items-center">
+            <div class="col-lg-8">
+                <span class="badge bg-primary bg-opacity-10 border border-primary border-opacity-20 text-gradient-primary px-3 py-2 rounded-pill mb-3">
+                    <i class="bi bi-person-badge me-1"></i> User Workspace
+                </span>
+                <h1 class="text-white mb-2">Welcome, <span class="text-gradient-secondary">{{ current_user.username }}</span>!</h1>
+                <p class="text-muted-custom mb-4">Manage video translation workflows, inspect live CUDA GPU memory & inference performance, preview synchronized outputs, and download deliverables.</p>
+                <div class="d-flex flex-wrap gap-3">
+                    <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom d-inline-flex align-items-center gap-2">
+                        <i class="bi bi-plus-circle"></i> Start New Dubbing
+                    </a>
+                    <a href="{{ url_for('dubbing.history_page') }}" class="btn btn-secondary-custom d-inline-flex align-items-center gap-2">
+                        <i class="bi bi-clock-history"></i> View Full History
+                    </a>
+                </div>
+            </div>
+            <div class="col-lg-4 text-center d-none d-lg-block">
+                <i class="bi bi-gpu-card text-gradient-primary" style="font-size: 6rem; opacity: 0.85;"></i>
+            </div>
+        </div>
+    </div>
+
+    <!-- Live Hardware & Empirical Accuracy HUD -->
+    <div class="row g-3 g-md-4 mb-4">
+        <!-- 1. Live Hardware & VRAM Telemetry -->
+        <div class="col-lg-6">
+            <div class="glass-card p-4 h-100 border border-primary border-opacity-20">
+                <div class="d-flex align-items-center justify-content-between mb-3">
+                    <h5 class="text-white fw-bold mb-0 fs-6">
+                        <i class="bi bi-cpu-fill text-info me-2"></i>Hardware & CUDA Engine
+                    </h5>
+                    <span class="badge {% if hardware.cuda_active %}bg-success text-white{% else %}bg-secondary text-white-50{% endif %} px-3 py-1">
+                        CUDA: {{ 'ACTIVE' if hardware.cuda_active else 'STANDBY / CPU' }}
+                    </span>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-6">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">GPU DEVICE</span>
+                            <strong class="text-white small">{{ hardware.device_name or 'NVIDIA RTX 3050' }}</strong>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">PRECISION</span>
+                            <strong class="text-info small">{{ hardware.precision|upper }} Tensors</strong>
+                        </div>
+                    </div>
+                    <div class="col-4">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">ALLOCATED VRAM</span>
+                            <strong class="text-white small">{{ hardware.memory.vram_allocated_mb or 0.0 }} MB</strong>
+                        </div>
+                    </div>
+                    <div class="col-4">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">RESERVED VRAM</span>
+                            <strong class="text-white small">{{ hardware.memory.vram_reserved_mb or 0.0 }} MB</strong>
+                        </div>
+                    </div>
+                    <div class="col-4">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">PEAK VRAM</span>
+                            <strong class="text-warning small">{{ hardware.memory.peak_vram_mb or 0.0 }} MB</strong>
+                        </div>
+                    </div>
+                </div>
+                <div class="d-flex justify-content-between align-items-center text-white-50" style="font-size: 12px;">
+                    <span>Active Stage: <strong class="text-info">{{ hardware.current_stage or 'Standby' }}</strong></span>
+                    <span>Model: <strong class="text-info">{{ hardware.current_model or 'Idle' }}</strong></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. Empirical Benchmark Accuracy HUD -->
+        <div class="col-lg-6">
+            <div class="glass-card p-4 h-100 border border-info border-opacity-20">
+                <div class="d-flex align-items-center justify-content-between mb-3">
+                    <h5 class="text-white fw-bold mb-0 fs-6">
+                        <i class="bi bi-clipboard-data-fill text-gradient-secondary me-2"></i>Verified Quality Metrics
+                    </h5>
+                    <span class="badge bg-info bg-opacity-10 border border-info border-opacity-20 text-info px-2 py-1">
+                        Held-Out Benchmark
+                    </span>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-4">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">ASR WER</span>
+                            <strong class="text-success small">{{ quality.asr_wer }}</strong>
+                        </div>
+                    </div>
+                    <div class="col-4">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">SPEAKER DER</span>
+                            <strong class="text-success small">{{ quality.speaker_der }}</strong>
+                        </div>
+                    </div>
+                    <div class="col-4">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">LIP-SYNC SCORE</span>
+                            <strong class="text-info small">{{ quality.lip_sync_score }}</strong>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">TRANSLATION BLEU</span>
+                            <strong class="text-white small">{{ quality.translation_quality }}</strong>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="p-2 rounded bg-dark border border-secondary">
+                            <span class="text-white-50 d-block" style="font-size: 11px;">TTS TIMING DRIFT</span>
+                            <strong class="text-white small">{{ quality.tts_timing_error }}</strong>
+                        </div>
+                    </div>
+                </div>
+                <div class="text-white-50" style="font-size: 11px;">
+                    <i class="bi bi-shield-check text-success me-1"></i> {{ quality.accuracy_statement }}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 25-Minute Video Partitioning & Voice Consistency Specs -->
+    <div class="row g-3 g-md-4 mb-4">
+        <div class="col-lg-6">
+            <div class="glass-card p-4 h-100">
+                <h5 class="text-white fw-bold mb-3 fs-6">
+                    <i class="bi bi-film text-warning me-2"></i>25-Minute Video Segmentation Rules
+                </h5>
+                <p class="text-white-50 small mb-3">DubSync AI accepts videos up to 25 minutes (1500s) and partitions outputs cleanly without frame gaps or timestamp resets:</p>
+                <ul class="list-group list-group-flush bg-transparent">
+                    <li class="list-group-item bg-transparent text-white small px-0 border-secondary d-flex justify-content-between">
+                        <span><strong>Part 1:</strong> 0:00 – 10:00 (600s)</span>
+                        <span class="badge bg-secondary">dubbed_part_01.mp4</span>
+                    </li>
+                    <li class="list-group-item bg-transparent text-white small px-0 border-secondary d-flex justify-content-between">
+                        <span><strong>Part 2:</strong> 10:00 – 20:00 (600s)</span>
+                        <span class="badge bg-secondary">dubbed_part_02.mp4</span>
+                    </li>
+                    <li class="list-group-item bg-transparent text-white small px-0 border-secondary d-flex justify-content-between">
+                        <span><strong>Part 3:</strong> 20:00 – 25:00 (300s)</span>
+                        <span class="badge bg-secondary">dubbed_part_03.mp4</span>
+                    </li>
+                </ul>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="glass-card p-4 h-100">
+                <h5 class="text-white fw-bold mb-3 fs-6">
+                    <i class="bi bi-people-fill text-gradient-primary me-2"></i>Global Speaker Voice Registry
+                </h5>
+                <p class="text-white-50 small mb-3">Speaker acoustic profiles and voice assignments are registered once and remain invariant across all segments:</p>
+                <div class="table-responsive">
+                    <table class="table table-dark table-sm table-borderless mb-0 align-middle" style="font-size: 12px;">
+                        <thead>
+                            <tr class="text-white-50 border-bottom border-secondary">
+                                <th>Speaker</th>
+                                <th>Hindi Voice</th>
+                                <th>Kannada Voice</th>
+                                <th>Persistence</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for vm in voice_mappings %}
+                            <tr>
+                                <td><strong class="text-info">{{ vm.speaker }}</strong></td>
+                                <td>{{ vm.hindi_voice }}</td>
+                                <td>{{ vm.kannada_voice }}</td>
+                                <td><span class="badge bg-success bg-opacity-20 text-success">Consistent</span></td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Job Stats Summary Cards -->
+    <div class="row g-3 g-md-4 mb-4">
+        <div class="col-6 col-lg-3">
+            <div class="glass-card p-4 h-100">
+                <div class="d-flex align-items-center justify-content-between mb-2">
+                    <span class="text-muted-custom small text-uppercase fw-bold">Total Videos</span>
+                    <div class="badge bg-primary bg-opacity-10 p-2 rounded-circle">
+                        <i class="bi bi-collection-play text-info"></i>
+                    </div>
+                </div>
+                <h2 class="text-white fw-extrabold mb-1">{{ total_jobs }}</h2>
+                <small class="text-white-50">Total submitted</small>
+            </div>
+        </div>
+
+        <div class="col-6 col-lg-3">
+            <div class="glass-card p-4 h-100">
+                <div class="d-flex align-items-center justify-content-between mb-2">
+                    <span class="text-muted-custom small text-uppercase fw-bold">Processing</span>
+                    <div class="badge bg-warning bg-opacity-10 p-2 rounded-circle">
+                        <i class="bi bi-arrow-repeat text-warning"></i>
+                    </div>
+                </div>
+                <h2 class="text-white fw-extrabold mb-1">{{ in_progress_jobs }}</h2>
+                <small class="text-white-50">Active pipeline tasks</small>
+            </div>
+        </div>
+
+        <div class="col-6 col-lg-3">
+            <div class="glass-card p-4 h-100">
+                <div class="d-flex align-items-center justify-content-between mb-2">
+                    <span class="text-muted-custom small text-uppercase fw-bold">Completed</span>
+                    <div class="badge bg-success bg-opacity-10 p-2 rounded-circle">
+                        <i class="bi bi-check-circle text-success"></i>
+                    </div>
+                </div>
+                <h2 class="text-white fw-extrabold mb-1">{{ completed_jobs }}</h2>
+                <small class="text-white-50">Ready for download</small>
+            </div>
+        </div>
+
+        <div class="col-6 col-lg-3">
+            <div class="glass-card p-4 h-100">
+                <div class="d-flex align-items-center justify-content-between mb-2">
+                    <span class="text-muted-custom small text-uppercase fw-bold">Failed</span>
+                    <div class="badge bg-danger bg-opacity-10 p-2 rounded-circle">
+                        <i class="bi bi-x-circle text-danger"></i>
+                    </div>
+                </div>
+                <h2 class="text-white fw-extrabold mb-1">{{ failed_jobs }}</h2>
+                <small class="text-white-50">Validation / Errors</small>
+            </div>
+        </div>
+    </div>
+
+    <!-- Recent Jobs Section -->
+    <div class="glass-card p-4">
+        <div class="d-flex align-items-center justify-content-between mb-4 flex-wrap gap-3">
+            <div>
+                <h4 class="text-white mb-1"><i class="bi bi-layers me-2 text-info"></i>Recent Dubbing Jobs</h4>
+                <p class="text-muted-custom small mb-0">Showing your latest submitted video translations.</p>
+            </div>
+            <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-sm btn-outline-info rounded-pill px-3">
+                <i class="bi bi-upload me-1"></i> New Dubbing
+            </a>
+        </div>
+
+        {% if jobs %}
+            <div class="table-responsive">
+                <table class="table table-dark table-hover mb-0 align-middle" style="background: transparent;">
+                    <thead>
+                        <tr class="border-bottom border-light border-opacity-10">
+                            <th scope="col" class="pb-3 text-white-50 small text-uppercase">Video File</th>
+                            <th scope="col" class="pb-3 text-white-50 small text-uppercase">Target</th>
+                            <th scope="col" class="pb-3 text-white-50 small text-uppercase">Status</th>
+                            <th scope="col" class="pb-3 text-white-50 small text-uppercase">Duration</th>
+                            <th scope="col" class="pb-3 text-white-50 small text-uppercase text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for job in jobs %}
+                        <tr class="border-bottom border-light border-opacity-5">
+                            <td>
+                                <div class="d-flex align-items-center gap-3">
+                                    <div class="sample-thumbnail" style="width: 38px; height: 38px; font-size: 14px;">
+                                        <i class="bi bi-film text-info"></i>
+                                    </div>
+                                    <div>
+                                        {% if job.status in ('completed', 'COMPLETED') %}
+                                            <a href="{{ url_for('dubbing.result_page', job_id=job.id) }}" class="text-white fw-semibold text-decoration-none">
+                                                {{ job.original_filename }}
+                                            </a>
+                                        {% else %}
+                                            <a href="{{ url_for('dubbing.processing_page', job_id=job.id) }}" class="text-white fw-semibold text-decoration-none">
+                                                {{ job.original_filename }}
+                                            </a>
+                                        {% endif %}
+                                        <span class="d-block text-white-50 small" style="font-size: 11px;">
+                                            {{ job.created_at.strftime('%Y-%m-%d %H:%M') if job.created_at else 'Just now' }}
+                                        </span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="badge bg-info bg-opacity-10 border border-info border-opacity-20 text-gradient-secondary">
+                                    {{ 'Hindi (हिंदी)' if job.target_language == 'hi' else 'Kannada (ಕನ್ನಡ)' }}
+                                </span>
+                            </td>
+                            <td>
+                                {% if job.status in ('completed', 'COMPLETED') %}
+                                    <span class="badge bg-success bg-opacity-20 text-success border border-success">
+                                        <i class="bi bi-check-circle me-1"></i> Completed
+                                    </span>
+                                {% elif job.status in ('failed', 'FAILED') %}
+                                    <span class="badge bg-danger bg-opacity-20 text-danger border border-danger">
+                                        <i class="bi bi-exclamation-triangle me-1"></i> Failed
+                                    </span>
+                                {% else %}
+                                    <span class="badge bg-warning bg-opacity-20 text-warning border border-warning">
+                                        <i class="bi bi-hourglass-split me-1"></i> {{ job.status|capitalize }}
+                                    </span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <span class="text-white-50 small">
+                                    {{ (job.duration_seconds|round(1)) ~ 's' if job.duration_seconds else '—' }}
+                                </span>
+                            </td>
+                            <td class="text-end">
+                                <div class="btn-group">
+                                    {% if job.status in ('completed', 'COMPLETED') %}
+                                        <a href="{{ url_for('dubbing.result_page', job_id=job.id) }}" class="btn btn-outline-success btn-sm" title="View Result">
+                                            <i class="bi bi-play-circle me-1"></i> Result
+                                        </a>
+                                        {% if job.output_video_path %}
+                                            <a href="{{ url_for('dubbing.download_output', job_id=job.id) }}" class="btn btn-outline-info btn-sm" title="Download Video">
+                                                <i class="bi bi-download"></i>
+                                            </a>
+                                        {% endif %}
+                                    {% else %}
+                                        <a href="{{ url_for('dubbing.processing_page', job_id=job.id) }}" class="btn btn-outline-warning btn-sm" title="View Progress">
+                                            <i class="bi bi-arrow-repeat me-1"></i> Track
+                                        </a>
+                                    {% endif %}
+                                </div>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="text-center py-5">
+                <i class="bi bi-film text-white-50" style="font-size: 3rem;"></i>
+                <h5 class="text-white mt-3">No Dubbing Jobs Yet</h5>
+                <p class="text-muted-custom small mb-4">Upload a video or enter a URL to start your first video dubbing task.</p>
+                <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom">
+                    <i class="bi bi-plus-circle me-1"></i> Start New Dubbing
+                </a>
+            </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

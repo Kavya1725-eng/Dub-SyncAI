@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+
+{% block title %}Account Settings - DubSync AI{% endblock %}
+
+{% block content %}
+<div class="container py-4 py-md-5" style="min-height: 85vh;">
+    <div class="row">
+        <div class="col-lg-8 mx-auto">
+            <!-- Header -->
+            <div class="d-flex align-items-center justify-content-between mb-4 flex-wrap gap-2">
+                <div>
+                    <a href="{{ url_for('auth.dashboard') }}" class="text-muted-custom small text-decoration-none mb-1 d-inline-block">
+                        <i class="bi bi-arrow-left me-1"></i> Back to Dashboard
+                    </a>
+                    <h1 class="h2 text-white fw-bold mb-0">
+                        Account <span class="text-gradient-primary">Profile</span>
+                    </h1>
+                </div>
+                <a href="{{ url_for('auth.logout') }}" class="btn btn-outline-danger btn-sm rounded-pill px-3">
+                    <i class="bi bi-box-arrow-right me-1"></i> Log Out
+                </a>
+            </div>
+
+            <!-- Profile Overview Card -->
+            <div class="glass-card p-4 p-md-5 mb-4">
+                <div class="d-flex align-items-center gap-3 mb-4 pb-4 border-bottom border-light border-opacity-10">
+                    <div class="rounded-circle bg-primary bg-opacity-20 p-3 text-info fs-2 d-flex align-items-center justify-content-center" style="width: 64px; height: 64px;">
+                        <i class="bi bi-person-circle"></i>
+                    </div>
+                    <div>
+                        <h4 class="text-white fw-bold mb-1">{{ current_user.username }}</h4>
+                        <span class="badge bg-success bg-opacity-20 text-success border border-success px-2 py-1 small">
+                            <i class="bi bi-shield-check me-1"></i> Active Account
+                        </span>
+                    </div>
+                </div>
+
+                <div class="row g-4 mb-4">
+                    <div class="col-md-6">
+                        <label class="form-label text-white-50 small fw-bold text-uppercase">Username</label>
+                        <input type="text" class="form-control bg-dark border-secondary text-white py-2" value="{{ current_user.username }}" readonly>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label text-white-50 small fw-bold text-uppercase">Email Address</label>
+                        <input type="email" class="form-control bg-dark border-secondary text-white py-2" value="{{ current_user.email }}" readonly>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label text-white-50 small fw-bold text-uppercase">Member Since</label>
+                        <input type="text" class="form-control bg-dark border-secondary text-white py-2" value="{{ current_user.created_at.strftime('%B %d, %Y') if current_user.created_at else 'Recent' }}" readonly>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label text-white-50 small fw-bold text-uppercase">Authentication Level</label>
+                        <input type="text" class="form-control bg-dark border-secondary text-white py-2" value="Secure Password (PBKDF2-SHA256)" readonly>
+                    </div>
+                </div>
+
+                <!-- Account Usage Summary -->
+                <div class="p-3 rounded-3" style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.08);">
+                    <h6 class="text-white mb-2 small fw-bold"><i class="bi bi-bar-chart-line text-info me-2"></i>Dubbing Activity Summary</h6>
+                    <div class="row text-center g-3 pt-2">
+                        <div class="col-6">
+                            <div class="p-2 border-end border-light border-opacity-10">
+                                <h3 class="text-white fw-bold mb-0">{{ total_jobs }}</h3>
+                                <small class="text-white-50">Total Dubbing Jobs</small>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="p-2">
+                                <h3 class="text-success fw-bold mb-0">{{ completed_jobs }}</h3>
+                                <small class="text-white-50">Completed Videos</small>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Privacy & Storage Policy Card -->
+            <div class="glass-card p-4">
+                <h5 class="text-white mb-2 fw-bold"><i class="bi bi-shield-lock text-success me-2"></i>Workspace Security & Storage</h5>
+                <p class="text-muted-custom small mb-3">
+                    All audio and video files uploaded to DubSync AI are processed in isolated per-job storage directories and protected under authenticated owner-only access controls.
+                </p>
+                <div class="d-flex gap-2 flex-wrap">
+                    <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom btn-sm">
+                        <i class="bi bi-plus-lg me-1"></i> Start New Dubbing
+                    </a>
+                    <a href="{{ url_for('dubbing.history_page') }}" class="btn btn-secondary-custom btn-sm">
+                        <i class="bi bi-clock-history me-1"></i> Manage History
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

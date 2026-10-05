@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+
+{% block title %}About DubSync AI - Next-Gen Video Dubbing & Lip Synchronization{% endblock %}
+
+{% block content %}
+<div class="container py-4 py-md-5" style="min-height: 85vh;">
+    <!-- Headline -->
+    <div class="row mb-5">
+        <div class="col-lg-8 mx-auto text-center">
+            <h1 class="text-white mb-2 fs-2 fs-md-1">About <span class="text-gradient-primary">DubSync AI</span></h1>
+            <p class="text-muted-custom">Autonomous Video Localization & Neural Lip Synchronization Platform</p>
+        </div>
+    </div>
+
+    <!-- About Content -->
+    <div class="row g-4 g-lg-5 mb-5 align-items-center">
+        <div class="col-lg-6">
+            <h2 class="text-white mb-3 fs-3">Bridging Global Media Barriers</h2>
+            <p class="text-muted-custom mb-3">
+                <strong>DubSync AI</strong> is a modern AI-powered video translation and dubbing platform designed for content creators, educators, enterprise communication, and media production teams.
+            </p>
+            <p class="text-muted-custom mb-3">
+                Traditional video localization suffers from broken speech rhythm, mismatched sentence lengths, and distracting mouth-audio dissonance. DubSync AI solves these challenges by combining automatic speech recognition across any English accent, neural translation, speech pause alignment, and neural lip synchronization.
+            </p>
+            <p class="text-muted-custom mb-4">
+                Videos translated into Hindi or Kannada preserve the original speaker's natural pacing, timing intervals, and realistic facial lip movements without manual video editing.
+            </p>
+            <div class="d-flex flex-wrap gap-3">
+                <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom d-flex align-items-center gap-2"><i class="bi bi-play-circle"></i> Launch SyncStudio</a>
+                <a href="{{ url_for('dubbing.history_page') }}" class="btn btn-secondary-custom d-flex align-items-center gap-2"><i class="bi bi-clock-history"></i> View Job History</a>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <!-- Grid of 4 Stat Cards -->
+            <div class="row g-3 g-md-4">
+                <!-- Stat 1 -->
+                <div class="col-6">
+                    <div class="glass-card stat-card p-3 p-md-4 text-center">
+                        <div class="stat-number fs-2 fw-bold text-gradient-primary">2</div>
+                        <h6 class="text-white small mb-1">Target Languages</h6>
+                        <p class="text-white-50 small mb-0" style="font-size: 11px;">Hindi (हिंदी) & Kannada (ಕನ್ನಡ)</p>
+                    </div>
+                </div>
+                <!-- Stat 2 -->
+                <div class="col-6">
+                    <div class="glass-card stat-card p-3 p-md-4 text-center">
+                        <div class="stat-number fs-2 fw-bold text-gradient-secondary"><i class="bi bi-translate"></i></div>
+                        <h6 class="text-white small mb-1">Universal Speech</h6>
+                        <p class="text-white-50 small mb-0" style="font-size: 11px;">Supports all English accents</p>
+                    </div>
+                </div>
+                <!-- Stat 3 -->
+                <div class="col-6">
+                    <div class="glass-card stat-card p-3 p-md-4 text-center">
+                        <div class="stat-number fs-2 fw-bold text-gradient-primary"><i class="bi bi-person-bounding-box"></i></div>
+                        <h6 class="text-white small mb-1">Lip Synchronization</h6>
+                        <p class="text-white-50 small mb-0" style="font-size: 11px;">Neural mouth alignment</p>
+                    </div>
+                </div>
+                <!-- Stat 4 -->
+                <div class="col-6">
+                    <div class="glass-card stat-card p-3 p-md-4 text-center">
+                        <div class="stat-number fs-2 fw-bold text-gradient-secondary"><i class="bi bi-cloud-check"></i></div>
+                        <h6 class="text-white small mb-1">Cloud Architecture</h6>
+                        <p class="text-white-50 small mb-0" style="font-size: 11px;">High-throughput Flask monolith</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Technology Section -->
+    <div class="row mt-4 pt-3">
+        <div class="col-12 text-center mb-4">
+            <h2 class="text-white fs-3">Core <span class="text-gradient-secondary">Technology Stack</span></h2>
+            <p class="text-muted-custom small">Deep learning models, speech synthesizers, and multimedia engines powering DubSync AI.</p>
+        </div>
+
+        <div class="col-12">
+            <div class="row row-cols-2 row-cols-md-3 row-cols-lg-4 g-3 justify-content-center">
+                <!-- Tech 1 -->
+                <div class="col">
+                    <div class="tech-card p-3 rounded glass-card d-flex align-items-center gap-2">
+                        <div class="tech-icon"><i class="bi bi-mic text-primary"></i></div>
+                        <div>
+                            <span class="d-block text-white fw-bold small">Faster-Whisper</span>
+                            <span class="text-white-50 small" style="font-size: 10px;">Universal English ASR</span>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tech 2 -->
+                <div class="col">
+                    <div class="tech-card p-3 rounded glass-card d-flex align-items-center gap-2">
+                        <div class="tech-icon"><i class="bi bi-translate text-info"></i></div>
+                        <div>
+                            <span class="d-block text-white fw-bold small">NLLB-200</span>
+                            <span class="text-white-50 small" style="font-size: 10px;">Neural Translation</span>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tech 3 -->
+                <div class="col">
+                    <div class="tech-card p-3 rounded glass-card d-flex align-items-center gap-2">
+                        <div class="tech-icon"><i class="bi bi-soundwave text-warning"></i></div>
+                        <div>
+                            <span class="d-block text-white fw-bold small">WebRTC VAD</span>
+                            <span class="text-white-50 small" style="font-size: 10px;">Pause Alignment</span>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tech 4 -->
+                <div class="col">
+                    <div class="tech-card p-3 rounded glass-card d-flex align-items-center gap-2">
+                        <div class="tech-icon"><i class="bi bi-volume-up text-success"></i></div>
+                        <div>
+                            <span class="d-block text-white fw-bold small">gTTS Voice</span>
+                            <span class="text-white-50 small" style="font-size: 10px;">Speech Synthesis</span>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tech 5 -->
+                <div class="col">
+                    <div class="tech-card p-3 rounded glass-card d-flex align-items-center gap-2">
+                        <div class="tech-icon"><i class="bi bi-person-video text-danger"></i></div>
+                        <div>
+                            <span class="d-block text-white fw-bold small">Wav2Lip</span>
+                            <span class="text-white-50 small" style="font-size: 10px;">Facial Lip-Sync GAN</span>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tech 6 -->
+                <div class="col">
+                    <div class="tech-card p-3 rounded glass-card d-flex align-items-center gap-2">
+                        <div class="tech-icon"><i class="bi bi-cpu text-info"></i></div>
+                        <div>
+                            <span class="d-block text-white fw-bold small">PyTorch</span>
+                            <span class="text-white-50 small" style="font-size: 10px;">Deep Learning Core</span>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tech 7 -->
+                <div class="col">
+                    <div class="tech-card p-3 rounded glass-card d-flex align-items-center gap-2">
+                        <div class="tech-icon"><i class="bi bi-film text-warning"></i></div>
+                        <div>
+                            <span class="d-block text-white fw-bold small">FFmpeg & MoviePy</span>
+                            <span class="text-white-50 small" style="font-size: 10px;">Multimedia Engine</span>
+                        </div>
+                    </div>
+                </div>
+                <!-- Tech 8 -->
+                <div class="col">
+                    <div class="tech-card p-3 rounded glass-card d-flex align-items-center gap-2">
+                        <div class="tech-icon"><i class="bi bi-server text-primary"></i></div>
+                        <div>
+                            <span class="d-block text-white fw-bold small">Flask 3 Monolith</span>
+                            <span class="text-white-50 small" style="font-size: 10px;">Commercial Backend</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

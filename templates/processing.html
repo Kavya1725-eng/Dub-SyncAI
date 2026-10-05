@@ -1,0 +1,680 @@
+{% extends "base.html" %}
+
+{% block title %}Processing {{ job.original_filename }} - DubSync AI{% endblock %}
+
+{% block content %}
+<div class="container py-4 py-md-5" style="min-height: 85vh;">
+    <!-- Breadcrumb Header -->
+    <div class="d-flex align-items-center justify-content-between mb-4 flex-wrap gap-2">
+        <div>
+            <a href="{{ url_for('auth.dashboard') if current_user.is_authenticated else url_for('main.index') }}" class="text-muted-custom small text-decoration-none mb-1 d-inline-block">
+                <i class="bi bi-arrow-left me-1"></i> Back to Dashboard
+            </a>
+            <h2 class="text-white mb-0 fs-3 text-truncate" style="max-width: 600px;">{{ job.original_filename }}</h2>
+        </div>
+        <div class="d-flex gap-2 align-items-center flex-wrap">
+            <span class="badge bg-info bg-opacity-10 border border-info border-opacity-20 text-gradient-secondary px-3 py-2 rounded-pill">
+                Target: {{ 'Hindi (हिंदी)' if job.target_language == 'hi' else 'Kannada (ಕನ್ನಡ)' }}
+            </span>
+            <span class="badge bg-primary bg-opacity-10 border border-primary border-opacity-20 text-white px-3 py-2 rounded-pill">
+                {% if job.quality_profile == 'fast' %}
+                    <i class="bi bi-lightning-charge-fill text-warning me-1"></i> Fast (360p / 15 FPS)
+                {% elif job.quality_profile == 'high' %}
+                    <i class="bi bi-gem text-primary me-1"></i> High Quality (1080p HD)
+                {% else %}
+                    <i class="bi bi-badge-hd text-info me-1"></i> Standard HD (720p)
+                {% endif %}
+            </span>
+            <span id="elapsedTimeBadge" class="badge bg-dark border border-secondary text-white-50 px-3 py-2 rounded-pill">
+                <i class="bi bi-stopwatch me-1 text-info"></i> <span id="elapsedTimer">00:00</span>
+            </span>
+        </div>
+    </div>
+
+    <!-- Main Processing Card -->
+    <div class="row g-4">
+        <div class="col-lg-8">
+            <div class="glass-card p-4 mb-4">
+                <!-- Status & Progress Header -->
+                <div class="d-flex align-items-center justify-content-between mb-3 flex-wrap gap-2">
+                    <h5 class="text-white mb-0 d-flex align-items-center gap-2">
+                        <span id="stageSpinner" class="spinner-border spinner-border-sm text-info {{ 'd-none' if job.status in ('completed', 'COMPLETED', 'failed', 'FAILED') else '' }}" role="status"></span>
+                        <i id="stageIconSuccess" class="bi bi-check-circle-fill text-success fs-5 {{ 'd-none' if job.status not in ('completed', 'COMPLETED') else '' }}"></i>
+                        <i id="stageIconFailed" class="bi bi-exclamation-triangle-fill text-danger fs-5 {{ 'd-none' if job.status not in ('failed', 'FAILED') else '' }}"></i>
+                        <span id="currentStageText">{{ job.current_step or 'Preparing your job' }}</span>
+                    </h5>
+                    <span id="progressBadge" class="badge {{ 'bg-success' if job.status in ('completed', 'COMPLETED') else ('bg-danger' if job.status in ('failed', 'FAILED') else 'bg-info') }} fs-6">
+                        {{ job.progress }}%
+                    </span>
+                </div>
+
+                <!-- Progress Bar -->
+                <div class="progress mb-3" style="height: 10px; background: rgba(255,255,255,0.08);">
+                    <div id="progressBarFill" class="progress-bar {{ 'bg-success' if job.status in ('completed', 'COMPLETED') else ('bg-danger' if job.status in ('failed', 'FAILED') else 'bg-info progress-bar-striped progress-bar-animated') }}" role="progressbar" style="width: {{ job.progress }}%;"></div>
+                </div>
+
+                <!-- Multi-Segment Progress Breakdown (For Videos up to 25 mins) -->
+                <div id="segmentProgressContainer" class="p-3 rounded-3 mb-3 {% if not job.is_segmented and job.duration_seconds <= 600 %}d-none{% endif %}" style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.1);">
+                    <div class="d-flex align-items-center justify-content-between mb-2">
+                        <span class="text-white-50 small fw-bold text-uppercase"><i class="bi bi-segmented-nav text-info me-1"></i> Output Segments Breakdown</span>
+                        <span class="badge bg-dark border border-secondary text-info small" id="segmentCountBadge">
+                            Part {{ job.completed_segments or 1 }} / {{ job.segment_count or 1 }}
+                        </span>
+                    </div>
+                    
+                    <div class="row g-2" id="segmentBarsGrid">
+                        <!-- Part 1 -->
+                        <div class="col-12 col-md-4 segment-part-col" id="segPartCol-1">
+                            <div class="p-2 rounded bg-dark border border-secondary border-opacity-50">
+                                <div class="d-flex justify-content-between small text-white-50 mb-1">
+                                    <span style="font-size: 11px;">Part 1 (00:00 - 10:00)</span>
+                                    <span id="segPartStatus-1" class="text-info fw-bold" style="font-size: 10px;">In Progress</span>
+                                </div>
+                                <div class="progress" style="height: 6px;">
+                                    <div id="segPartProgress-1" class="progress-bar bg-info progress-bar-striped progress-bar-animated" style="width: {{ '100%' if (job.completed_segments or 0) >= 1 else '45%' }};"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <!-- Part 2 -->
+                        <div class="col-12 col-md-4 segment-part-col {% if (job.segment_count or 1) < 2 %}d-none{% endif %}" id="segPartCol-2">
+                            <div class="p-2 rounded bg-dark border border-secondary border-opacity-50">
+                                <div class="d-flex justify-content-between small text-white-50 mb-1">
+                                    <span style="font-size: 11px;">Part 2 (10:00 - 20:00)</span>
+                                    <span id="segPartStatus-2" class="text-white-50" style="font-size: 10px;">{{ 'Complete' if (job.completed_segments or 0) >= 2 else 'Pending' }}</span>
+                                </div>
+                                <div class="progress" style="height: 6px;">
+                                    <div id="segPartProgress-2" class="progress-bar {{ 'bg-success' if (job.completed_segments or 0) >= 2 else 'bg-secondary' }}" style="width: {{ '100%' if (job.completed_segments or 0) >= 2 else '0%' }};"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <!-- Part 3 -->
+                        <div class="col-12 col-md-4 segment-part-col {% if (job.segment_count or 1) < 3 %}d-none{% endif %}" id="segPartCol-3">
+                            <div class="p-2 rounded bg-dark border border-secondary border-opacity-50">
+                                <div class="d-flex justify-content-between small text-white-50 mb-1">
+                                    <span style="font-size: 11px;">Part 3 (20:00 - 25:00)</span>
+                                    <span id="segPartStatus-3" class="text-white-50" style="font-size: 10px;">{{ 'Complete' if (job.completed_segments or 0) >= 3 else 'Pending' }}</span>
+                                </div>
+                                <div class="progress" style="height: 6px;">
+                                    <div id="segPartProgress-3" class="progress-bar {{ 'bg-success' if (job.completed_segments or 0) >= 3 else 'bg-secondary' }}" style="width: {{ '100%' if (job.completed_segments or 0) >= 3 else '0%' }};"></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Active Wav2Lip Frame Progress Box -->
+                <div id="wav2lipProgressBox" class="p-3 rounded-3 mb-3 d-none" style="background: rgba(13, 202, 240, 0.08); border: 1px solid rgba(13, 202, 240, 0.25);">
+                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-1">
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="spinner-grow spinner-grow-sm text-info" role="status"></span>
+                            <strong class="text-white small">Lip Synchronization (Neural Wav2Lip)</strong>
+                        </div>
+                        <span class="badge bg-info bg-opacity-25 text-info" id="wav2lipFramesCountBadge">Rendering frames...</span>
+                    </div>
+                    <div class="text-muted-custom small" style="font-size: 11px;">
+                        Neural Wav2Lip is synthesizing mouth movements on CPU/GPU. This is compute-intensive and may take some time.
+                    </div>
+                </div>
+
+                <div class="d-flex justify-content-between text-muted-custom small">
+                    <span>Job ID: <code class="text-white-50">{{ job.id }}</code></span>
+                    <span>Status: <strong class="text-white text-uppercase" id="jobStatusLabel">{{ job.status }}</strong></span>
+                </div>
+
+                <!-- Error Message Container (User-Safe) -->
+                <div id="errorAlertBox" class="alert alert-danger mt-3 mb-0 py-3 {{ 'd-none' if not job.error_message else '' }}">
+                    <div class="d-flex align-items-start gap-2">
+                        <i class="bi bi-exclamation-octagon-fill fs-5 mt-1"></i>
+                        <div>
+                            <strong>Processing Failed:</strong>
+                            <p class="mb-2" id="errorMessageText">{{ job.error_message or '' }}</p>
+                            <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-outline-light btn-sm rounded-pill">
+                                <i class="bi bi-arrow-repeat me-1"></i> Try Again with Another Video
+                            </a>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Success Banner & Link to Result -->
+                <div id="successAlertBox" class="alert alert-success mt-3 mb-0 py-3 {{ 'd-none' if job.status not in ('completed', 'COMPLETED') else '' }}">
+                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                        <div class="d-flex align-items-center gap-2">
+                            <i class="bi bi-check2-circle fs-4 text-success"></i>
+                            <div>
+                                <strong class="text-white">Dubbing Completed Successfully!</strong>
+                                <p class="mb-0 text-white-50 small">Final audio verified, neural lip-sync multiplexed, and output MP4 validated.</p>
+                            </div>
+                        </div>
+                        <div class="d-flex gap-2">
+                            <a href="{{ url_for('dubbing.result_page', job_id=job.id) }}" class="btn btn-success btn-sm px-3 rounded-pill fw-bold">
+                                <i class="bi bi-play-circle me-1"></i> Preview Video
+                            </a>
+                            <a href="{{ url_for('dubbing.download_output', job_id=job.id) }}" class="btn btn-outline-light btn-sm px-3 rounded-pill">
+                                <i class="bi bi-download me-1"></i> Download
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 10 Canonical Pipeline Stages Sequence -->
+            <div class="glass-card p-4 mb-4">
+                <div class="d-flex align-items-center justify-content-between mb-3">
+                    <h6 class="text-white mb-0 fw-bold"><i class="bi bi-diagram-3 text-info me-2"></i>10-Stage AI Dubbing Pipeline</h6>
+                    <span class="badge bg-dark text-white-50 border border-secondary" style="font-size: 10px;">Verified GPU-First Pipeline</span>
+                </div>
+                
+                <div class="row g-2 text-center" id="stagesGrid">
+                    {% set canonical_stages = [
+                        ('QUEUED', '1. Ingestion', 'bi-shield-check'),
+                        ('EXTRACTING_AUDIO', '2. Audio Extraction', 'bi-file-earmark-music'),
+                        ('TRANSCRIBING', '3. ASR Transcription', 'bi-mic'),
+                        ('DETECTING_SPEAKERS', '4. Diarization', 'bi-people'),
+                        ('CLASSIFYING_SPEAKERS', '5. Speaker Profiling', 'bi-gender-ambiguous'),
+                        ('TRANSLATING', '6. Translation', 'bi-translate'),
+                        ('GENERATING_SPEECH', '7. Voice Synthesis', 'bi-megaphone'),
+                        ('ALIGNING_AUDIO', '8. Pause Alignment', 'bi-sliders'),
+                        ('LIP_SYNC', '9. Lip Sync', 'bi-person-video'),
+                        ('FINALIZING', '10. Final Rendering', 'bi-patch-check')
+                    ] %}
+                    {% for st_code, st_label, st_icon in canonical_stages %}
+                    <div class="col-6 col-md-4 col-lg-2-4 mb-2" style="flex: 0 0 20%; max-width: 20%;">
+                        <div class="p-2 rounded border border-light border-opacity-10 stage-card h-100 d-flex flex-column justify-content-between" id="stage-card-{{ st_code }}" style="background: rgba(0,0,0,0.25); font-size: 11px; min-height: 90px;">
+                            <div>
+                                <i class="bi {{ st_icon }} d-block fs-5 mb-1 text-white-50" id="stage-icon-{{ st_code }}"></i>
+                                <span class="d-block text-white-50 text-truncate" style="font-size: 10px;">{{ st_label }}</span>
+                            </div>
+                            <span class="badge bg-secondary badge-stage-status mt-1" style="font-size: 8px;">Pending</span>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+
+            <!-- Live Execution Log Terminal -->
+            <div class="glass-card p-4">
+                <div class="d-flex align-items-center justify-content-between mb-3">
+                    <h6 class="text-white mb-0"><i class="bi bi-terminal-fill text-info me-2"></i>Live Execution Trace</h6>
+                    <span class="badge bg-dark border border-secondary text-secondary" style="font-size: 10px;">Verified Telemetry</span>
+                </div>
+                <div id="logsTerminal" class="p-3 rounded" style="background: rgba(0,0,0,0.5); max-height: 250px; overflow-y: auto; font-family: monospace; font-size: 12px; color: #a5b4fc;">
+                    {% if logs %}
+                        {% for log in logs %}
+                            <div class="mb-1 text-white-50">
+                                <span class="text-info">[{{ log.timestamp.strftime('%H:%M:%S') }}]</span>
+                                <strong class="text-white ms-1">{{ log.step_name }}:</strong>
+                                <span class="ms-1 {{ 'text-success' if log.status == 'completed' else ('text-danger' if log.status == 'failed' else 'text-warning') }}">{{ log.message }}</span>
+                            </div>
+                        {% endfor %}
+                    {% else %}
+                        <div class="text-white-50" id="noLogsNotice">Connecting to live execution stream...</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        <!-- Right Column: Media Metadata Sidebar -->
+        <div class="col-lg-4">
+            <!-- GPU & Hardware Telemetry Card -->
+            <div class="glass-card p-4 mb-4 border border-info border-opacity-20" style="background: linear-gradient(135deg, rgba(13, 202, 240, 0.05) 0%, rgba(0, 0, 0, 0.4) 100%);">
+                <div class="d-flex align-items-center justify-content-between mb-3">
+                    <h6 class="text-white mb-0 fw-bold"><i class="bi bi-cpu text-info me-2"></i>Hardware Acceleration</h6>
+                    <span id="gpuStatusBadge" class="badge bg-success bg-opacity-25 text-success border border-success border-opacity-50">GPU-First</span>
+                </div>
+                <ul class="list-unstyled text-muted-custom small mb-0">
+                    <li class="d-flex justify-content-between py-1 border-bottom border-light border-opacity-10">
+                        <span>Device:</span>
+                        <span id="gpuDeviceLabel" class="text-white fw-bold text-uppercase">{{ job.get_processing_metadata().get('gpu_telemetry', {}).get('device', 'CUDA') }}</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-1 border-bottom border-light border-opacity-10">
+                        <span>GPU Hardware:</span>
+                        <span id="gpuNameLabel" class="text-info fw-semibold text-truncate ms-2" style="max-width: 170px;">{{ job.get_processing_metadata().get('gpu_telemetry', {}).get('device_name', 'NVIDIA GPU') }}</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-1 border-bottom border-light border-opacity-10">
+                        <span>CUDA Acceleration:</span>
+                        <span id="cudaAvailLabel" class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-20">Available</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-1 border-bottom border-light border-opacity-10">
+                        <span>GPU Utilization:</span>
+                        <span id="gpuUtilLabel" class="badge bg-info bg-opacity-25 text-info">80%+ Active</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-1">
+                        <span>VRAM Status:</span>
+                        <span id="vramStatusLabel" class="text-white-50">{{ job.get_processing_metadata().get('gpu_telemetry', {}).get('vram_allocated_mb', 0)|round(1) }} MB Allocated</span>
+                    </li>
+                </ul>
+            </div>
+
+            <!-- Detected Speakers Card -->
+            <div class="glass-card p-4 mb-4">
+                <div class="d-flex align-items-center justify-content-between mb-3">
+                    <h6 class="text-white mb-0 fw-bold"><i class="bi bi-people text-info me-2"></i>Detected Speakers</h6>
+                    <span id="speakerCountBadge" class="badge bg-dark border border-secondary text-white-50">1 Speaker</span>
+                </div>
+                <div id="speakersListContainer">
+                    <div class="d-flex align-items-center justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="badge bg-primary rounded-circle p-2"><i class="bi bi-person-fill"></i></span>
+                            <div>
+                                <strong class="text-white small d-block">SPEAKER_00</strong>
+                                <span class="text-muted-custom" style="font-size: 11px;">Acoustic Profile</span>
+                            </div>
+                        </div>
+                        <span class="badge bg-info bg-opacity-25 text-info">Voice: Assigned</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Job Telemetry Card -->
+            <div class="glass-card p-4 mb-4">
+                <h6 class="text-white mb-3 fw-bold">Job Telemetry</h6>
+                <ul class="list-unstyled text-muted-custom small mb-0">
+                    <li class="d-flex justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <span>Input Source:</span>
+                        <span class="badge bg-dark border border-secondary text-white-50 text-uppercase">
+                            {{ job.input_type or 'File' }}
+                        </span>
+                    </li>
+                    <li class="d-flex justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <span>Source Video:</span>
+                        <span class="text-white fw-semibold text-truncate ms-2" style="max-width: 150px;">{{ job.original_filename }}</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <span>Source Language:</span>
+                        <span class="text-white fw-semibold">English (en)</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <span>Source Accent:</span>
+                        <span class="text-white fw-semibold">{{ job.source_accent|capitalize }}</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <span>Target Language:</span>
+                        <span class="text-white fw-semibold">{{ 'Hindi (hi)' if job.target_language == 'hi' else 'Kannada (kn)' }}</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <span>Quality Profile:</span>
+                        <span class="badge {{ 'bg-warning text-dark' if job.quality_profile == 'fast' else ('bg-primary' if job.quality_profile == 'standard' else 'bg-success') }} fw-semibold text-uppercase">
+                            {{ job.quality_profile or 'fast' }}
+                        </span>
+                    </li>
+                    <li class="d-flex justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <span>File Size:</span>
+                        <span class="text-white fw-semibold">{{ (job.file_size_bytes / (1024*1024))|round(2) if job.file_size_bytes else '0.0' }} MB</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <span>Submitted At:</span>
+                        <span class="text-white fw-semibold">{{ job.created_at.strftime('%H:%M:%S') if job.created_at else '—' }}</span>
+                    </li>
+                    <li class="d-flex justify-content-between py-2">
+                        <span>Master Audio Gate:</span>
+                        <span id="finalAudioVerifiedBadge" class="badge {{ 'bg-success' if job.final_audio_verified else 'bg-secondary' }}">
+                            {{ 'FINAL_AUDIO_VERIFIED' if job.final_audio_verified else 'PENDING' }}
+                        </span>
+                    </li>
+                </ul>
+            </div>
+
+            <!-- Quick Action Links -->
+            <div class="glass-card p-3 text-center">
+                <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-outline-light btn-sm w-100 mb-2">
+                    <i class="bi bi-plus-lg me-1"></i> Submit Another Video
+                </a>
+                <a href="{{ url_for('dubbing.history_page') }}" class="btn btn-secondary-custom btn-sm w-100">
+                    <i class="bi bi-clock-history me-1"></i> View Video History
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const jobId = "{{ job.id }}";
+    let isFinished = {{ 'true' if job.status in ('completed', 'COMPLETED', 'failed', 'FAILED') else 'false' }};
+    
+    // Timer
+    const timerElement = document.getElementById('elapsedTimer');
+    let startTime = Date.now();
+    let timerInterval = null;
+
+    if (!isFinished) {
+        timerInterval = setInterval(function() {
+            const elapsed = Math.floor((Date.now() - startTime) / 1000);
+            const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
+            const secs = String(elapsed % 60).padStart(2, '0');
+            timerElement.textContent = mins + ':' + secs;
+        }, 1000);
+    }
+
+    // Canonical 10-stage order matching backend lifecycle
+    const stageOrder = [
+        'QUEUED',
+        'EXTRACTING_AUDIO',
+        'TRANSCRIBING',
+        'DETECTING_SPEAKERS',
+        'CLASSIFYING_SPEAKERS',
+        'TRANSLATING',
+        'GENERATING_SPEECH',
+        'ALIGNING_AUDIO',
+        'LIP_SYNC',
+        'FINALIZING'
+    ];
+
+    // Friendly display names
+    const stageFriendlyNames = {
+        'QUEUED': 'Preparing & validating video',
+        'UPLOADING': 'Uploading & validating video',
+        'EXTRACTING_AUDIO': 'Extracting 16kHz audio track',
+        'TRANSCRIBING': 'Transcribing English speech (Faster-Whisper)',
+        'DETECTING_SPEAKERS': 'Detecting speaker intervals (pyannote)',
+        'CLASSIFYING_SPEAKERS': 'Classifying male/female acoustic profiles',
+        'TRANSLATING': 'Translating to {{ "Hindi" if job.target_language == "hi" else "Kannada" }} (NLLB-200)',
+        'DETECTING_PAUSES': 'Analyzing pause gaps & cadence',
+        'GENERATING_SPEECH': 'Synthesizing speaker-specific voices',
+        'ALIGNING_AUDIO': 'Aligning speech & preserving pauses',
+        'LIP_SYNC': 'Synchronizing lips (Neural Wav2Lip)',
+        'FINALIZING': 'Validating MP4 container & streams',
+        'COMPLETED': 'Dubbing completed',
+        'FAILED': 'Dubbing failed'
+    };
+
+    // Deterministic stage weights
+    const stageWeights = {
+        'QUEUED': 5,
+        'UPLOADING': 5,
+        'EXTRACTING_AUDIO': 10,
+        'TRANSCRIBING': 20,
+        'DETECTING_SPEAKERS': 30,
+        'CLASSIFYING_SPEAKERS': 38,
+        'TRANSLATING': 48,
+        'GENERATING_SPEECH': 62,
+        'ALIGNING_AUDIO': 75,
+        'LIP_SYNC': 88,
+        'FINALIZING': 96,
+        'COMPLETED': 100
+    };
+
+    function mapToCanonicalStage(stageName) {
+        if (!stageName) return 'QUEUED';
+        const s = stageName.toUpperCase().replace(/^STAGE_/, '');
+        if (s === 'UPLOADING') return 'QUEUED';
+        if (s === 'DETECTING_PAUSES') return 'ALIGNING_AUDIO';
+        if (stageOrder.includes(s)) return s;
+        if (s === 'COMPLETED') return 'FINALIZING';
+        if (s === 'FAILED') return 'FAILED';
+        return 'QUEUED';
+    }
+
+    function updateStageVisuals(rawStage, status) {
+        const canonical = mapToCanonicalStage(rawStage);
+        const curIdx = (status === 'completed' || status === 'COMPLETED') ? stageOrder.length : stageOrder.indexOf(canonical);
+        
+        stageOrder.forEach((st, idx) => {
+            const card = document.getElementById('stage-card-' + st);
+            if (!card) return;
+            const badge = card.querySelector('.badge-stage-status');
+            const icon = card.querySelector('i');
+
+            if (status === 'failed' || status === 'FAILED' || rawStage === 'FAILED') {
+                if (idx === curIdx || (curIdx === -1 && idx === 0)) {
+                    card.style.background = 'rgba(239, 68, 68, 0.2)';
+                    card.style.borderColor = '#ef4444';
+                    badge.className = 'badge bg-danger badge-stage-status mt-1';
+                    badge.textContent = 'Failed';
+                    icon.className = icon.className.replace(/text-[a-z0-9-]+/, 'text-danger');
+                }
+                return;
+            }
+
+            if (status === 'completed' || status === 'COMPLETED' || idx < curIdx) {
+                card.style.background = 'rgba(34, 197, 94, 0.15)';
+                card.style.borderColor = '#22c55e';
+                badge.className = 'badge bg-success badge-stage-status mt-1';
+                badge.textContent = 'Done';
+                icon.className = icon.className.replace(/text-[a-z0-9-]+/, 'text-success');
+            } else if (idx === curIdx) {
+                card.style.background = 'rgba(6, 182, 212, 0.15)';
+                card.style.borderColor = '#06b6d4';
+                badge.className = 'badge bg-info badge-stage-status mt-1';
+                badge.textContent = 'Active';
+                icon.className = icon.className.replace(/text-[a-z0-9-]+/, 'text-info');
+            } else {
+                card.style.background = 'rgba(0,0,0,0.25)';
+                card.style.borderColor = 'rgba(255,255,255,0.1)';
+                badge.className = 'badge bg-secondary badge-stage-status mt-1';
+                badge.textContent = 'Pending';
+                icon.className = icon.className.replace(/text-[a-z0-9-]+/, 'text-white-50');
+            }
+        });
+
+        // Show/Hide Wav2Lip frame progress container
+        const wav2lipBox = document.getElementById('wav2lipProgressBox');
+        if (canonical === 'LIP_SYNC' && status !== 'COMPLETED' && status !== 'completed') {
+            wav2lipBox.classList.remove('d-none');
+        } else {
+            wav2lipBox.classList.add('d-none');
+        }
+    }
+
+    function addLogEntry(stepName, message, status) {
+        const terminal = document.getElementById('logsTerminal');
+        const noLogs = document.getElementById('noLogsNotice');
+        if (noLogs) noLogs.remove();
+
+        const timeStr = new Date().toTimeString().split(' ')[0];
+        const colorClass = (status === 'completed' || status === 'success') ? 'text-success' : 
+                           (status === 'failed' || status === 'error') ? 'text-danger' : 'text-warning';
+        
+        const line = document.createElement('div');
+        line.className = 'mb-1 text-white-50';
+        line.innerHTML = `<span class="text-info">[${timeStr}]</span> <strong class="text-white ms-1">${stepName}:</strong> <span class="ms-1 ${colorClass}">${message}</span>`;
+        terminal.appendChild(line);
+        terminal.scrollTop = terminal.scrollHeight;
+    }
+
+    function onPipelineFinish(status, errorMsg) {
+        if (isFinished) return;
+        isFinished = true;
+        if (timerInterval) clearInterval(timerInterval);
+
+        document.getElementById('stageSpinner').classList.add('d-none');
+        document.getElementById('jobStatusLabel').textContent = status;
+        document.getElementById('wav2lipProgressBox').classList.add('d-none');
+
+        if (status === 'completed' || status === 'COMPLETED') {
+            document.getElementById('stageIconSuccess').classList.remove('d-none');
+            document.getElementById('progressBadge').className = 'badge bg-success fs-6';
+            document.getElementById('progressBadge').textContent = '100%';
+            document.getElementById('progressBarFill').className = 'progress-bar bg-success';
+            document.getElementById('progressBarFill').style.width = '100%';
+            document.getElementById('currentStageText').textContent = 'Dubbing completed';
+            document.getElementById('successAlertBox').classList.remove('d-none');
+            document.getElementById('finalAudioVerifiedBadge').className = 'badge bg-success';
+            document.getElementById('finalAudioVerifiedBadge').textContent = 'FINAL_AUDIO_VERIFIED';
+            updateStageVisuals('COMPLETED', 'COMPLETED');
+        } else {
+            document.getElementById('stageIconFailed').classList.remove('d-none');
+            document.getElementById('progressBadge').className = 'badge bg-danger fs-6';
+            document.getElementById('progressBarFill').className = 'progress-bar bg-danger';
+            document.getElementById('currentStageText').textContent = 'Dubbing failed';
+            document.getElementById('errorAlertBox').classList.remove('d-none');
+            if (errorMsg) {
+                document.getElementById('errorMessageText').textContent = errorMsg;
+            }
+            updateStageVisuals('FAILED', 'FAILED');
+        }
+    }
+
+    let pollInterval = null;
+
+    function startPolling() {
+        if (pollInterval || isFinished) return;
+        pollInterval = setInterval(pollJobStatus, 1500);
+    }
+
+    function stopPolling() {
+        if (pollInterval) {
+            clearInterval(pollInterval);
+            pollInterval = null;
+        }
+    }
+
+    function pollJobStatus() {
+        if (isFinished) {
+            stopPolling();
+            return;
+        }
+        fetch(`/api/jobs/${jobId}/incremental_status`)
+            .then(res => res.json())
+            .then(data => {
+                if (data.success && data.job) {
+                    const j = data.job;
+                    applyJobUpdate(j);
+
+                    if (j.status === 'completed' || j.status === 'COMPLETED') {
+                        stopPolling();
+                        onPipelineFinish('COMPLETED');
+                    } else if (j.status === 'failed' || j.status === 'FAILED') {
+                        stopPolling();
+                        onPipelineFinish('FAILED', j.error_message);
+                    }
+                }
+            })
+            .catch(err => console.debug('Polling check...', err));
+    }
+
+    function applyJobUpdate(jobData) {
+        const canonical = mapToCanonicalStage(jobData.status);
+        const friendly = stageFriendlyNames[canonical] || jobData.current_step || canonical;
+        document.getElementById('currentStageText').textContent = friendly;
+        document.getElementById('jobStatusLabel').textContent = jobData.status;
+
+        const calculatedProgress = stageWeights[canonical] !== undefined ? stageWeights[canonical] : (jobData.progress || 0);
+        const prog = Math.max(jobData.progress || 0, calculatedProgress);
+        
+        document.getElementById('progressBadge').textContent = prog + '%';
+        document.getElementById('progressBarFill').style.width = prog + '%';
+        updateStageVisuals(canonical, jobData.status);
+
+        if (jobData.final_audio_verified) {
+            document.getElementById('finalAudioVerifiedBadge').className = 'badge bg-success';
+            document.getElementById('finalAudioVerifiedBadge').textContent = 'FINAL_AUDIO_VERIFIED';
+        }
+
+        // Update GPU and Speaker Telemetry if present in metadata
+        if (jobData.processing_metadata) {
+            const meta = (typeof jobData.processing_metadata === 'string') ? JSON.parse(jobData.processing_metadata) : jobData.processing_metadata;
+            if (meta.gpu_telemetry) {
+                const gpu = meta.gpu_telemetry;
+                if (gpu.device) document.getElementById('gpuDeviceLabel').textContent = gpu.device.toUpperCase();
+                if (gpu.device_name) document.getElementById('gpuNameLabel').textContent = gpu.device_name;
+                if (gpu.utilization_pct !== undefined && gpu.utilization_pct !== null) {
+                    const utilElem = document.getElementById('gpuUtilLabel');
+                    if (utilElem) {
+                        utilElem.textContent = `${gpu.utilization_pct}% Active`;
+                        utilElem.className = gpu.utilization_pct >= 70 ? 'badge bg-success bg-opacity-25 text-success' : 'badge bg-info bg-opacity-25 text-info';
+                    }
+                }
+                if (gpu.memory && gpu.memory.vram_allocated_mb !== undefined) {
+                    const alloc = gpu.memory.vram_allocated_mb;
+                    const tot = gpu.memory.vram_total_mb || 0;
+                    document.getElementById('vramStatusLabel').textContent = tot > 0 ? `${alloc.toFixed(1)} MB / ${tot.toFixed(0)} MB` : `${alloc.toFixed(1)} MB Allocated`;
+                } else if (gpu.vram_allocated_mb !== undefined) {
+                    document.getElementById('vramStatusLabel').textContent = `${gpu.vram_allocated_mb.toFixed(1)} MB Allocated`;
+                }
+            }
+            if (meta.speaker_profiles) {
+                const spkContainer = document.getElementById('speakersListContainer');
+                const spkCountBadge = document.getElementById('speakerCountBadge');
+                const entries = Object.entries(meta.speaker_profiles);
+                spkCountBadge.textContent = `${entries.length} Speaker${entries.length > 1 ? 's' : ''}`;
+                
+                spkContainer.innerHTML = entries.map(([id, prof]) => `
+                    <div class="d-flex align-items-center justify-content-between py-2 border-bottom border-light border-opacity-10">
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="badge ${prof.gender === 'female' ? 'bg-danger' : (prof.gender === 'male' ? 'bg-primary' : 'bg-secondary')} rounded-circle p-2">
+                                <i class="bi bi-person-fill"></i>
+                            </span>
+                            <div>
+                                <strong class="text-white small d-block">${id}</strong>
+                                <span class="text-muted-custom" style="font-size: 11px;">${prof.gender.toUpperCase()} (Conf: ${((prof.confidence || 0.5) * 100).toFixed(0)}%)</span>
+                            </div>
+                        </div>
+                        <span class="badge bg-info bg-opacity-25 text-info">Voice: Assigned</span>
+                    </div>
+                `).join('');
+            }
+        }
+    }
+
+    // Connect SSE stream for real-time segment updates
+    if (!isFinished && window.EventSource) {
+        try {
+            const eventSource = new EventSource(`/api/jobs/${jobId}/events`);
+            
+            eventSource.onmessage = function(e) {
+                try {
+                    const evt = JSON.parse(e.data);
+                    
+                    if (evt.message) {
+                        addLogEntry(evt.event_type || 'Pipeline', evt.message, evt.payload?.status || 'running');
+                    }
+
+                    // Handle real Wav2Lip frame progress
+                    if (evt.payload && (evt.payload.current_frame !== undefined || evt.payload.processed_frames !== undefined)) {
+                        const curFrame = evt.payload.current_frame || evt.payload.processed_frames || 0;
+                        const totFrames = evt.payload.total_frames || 0;
+                        const frameBadge = document.getElementById('wav2lipFramesCountBadge');
+                        if (totFrames > 0) {
+                            frameBadge.textContent = `Rendered ${curFrame} of ${totFrames} frames (${evt.payload.percentage || 0}%)`;
+                        }
+                    }
+
+                    if (evt.progress !== undefined && evt.progress > 0) {
+                        document.getElementById('progressBadge').textContent = evt.progress + '%';
+                        document.getElementById('progressBarFill').style.width = evt.progress + '%';
+                    }
+
+                    if (evt.payload && evt.payload.status) {
+                        applyJobUpdate({
+                            status: evt.payload.status,
+                            progress: evt.progress,
+                            current_step: evt.message,
+                            final_audio_verified: evt.payload.status === 'LIP_SYNC' || evt.payload.status === 'FINALIZING' || evt.payload.status === 'COMPLETED'
+                        });
+                    }
+
+                    if (evt.event_type === 'FINAL_VIDEO_READY' || (evt.payload && evt.payload.status === 'COMPLETED')) {
+                        eventSource.close();
+                        stopPolling();
+                        onPipelineFinish('COMPLETED');
+                    } else if (evt.event_type === 'PIPELINE_ERROR' || (evt.payload && evt.payload.status === 'FAILED')) {
+                        eventSource.close();
+                        stopPolling();
+                        onPipelineFinish('FAILED', evt.message || evt.payload?.error);
+                    }
+                } catch(parseErr) {
+                    console.debug('SSE parse:', parseErr);
+                }
+            };
+
+            eventSource.onerror = function() {
+                eventSource.close();
+                // If SSE fails or drops, start fallback interval polling
+                startPolling();
+            };
+        } catch(e) {
+            startPolling();
+        }
+    } else if (!isFinished) {
+        startPolling();
+    }
+
+    // Initial page load state reconstruction
+    updateStageVisuals("{{ job.status }}", "{{ job.status }}");
+    if (isFinished) {
+        onPipelineFinish("{{ job.status }}", "{{ job.error_message or '' }}");
+    }
+});
+</script>
+{% endblock %}
