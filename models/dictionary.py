@@ -29,9 +29,9 @@ class CustomDictionaryEntry(db.Model):
 
     category = db.Column(db.String(50), default="general", nullable=False)  # 'technical', 'company', 'person', 'product', 'medical', 'general'
 
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = db.Column(
-        db.DateTime,
+        db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False

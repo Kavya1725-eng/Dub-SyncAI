@@ -4,11 +4,12 @@ Coordinates speech synthesis for Hindi ('hi') and Kannada ('kn') behind a plugga
 TTS interface with private temporary storage, duration telemetry, and path obfuscation.
 """
 
+import concurrent.futures
 import os
 import time
 import uuid
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Union, Tuple
+from typing import List, Dict, Any, Optional, Union, Tuple, Callable
 
 from config import BaseConfig
 from models.speech import TTSSegmentInput, TTSSegmentResult, TTSBatchResult
@@ -180,15 +181,23 @@ class TTSService:
             end = float(segment.get("end", 0.0))
             orig_text = segment.get("english") or segment.get("original_text") or segment.get("text")
             seg_voice_cfg = segment.get("voice_config") or voice_config
-            if seg_voice_cfg is None and ("voice_id" in segment or "speaker_id" in segment):
+            calc_target_duration = max(0.05, end - start) if (end > start) else float(segment.get("target_duration", 1.0))
+            if seg_voice_cfg is None:
                 seg_voice_cfg = {
                     "voice_id": segment.get("voice_id"),
                     "speaker_id": segment.get("speaker_id", "SPEAKER_00"),
-                    "target_duration": max(0.05, end - start),
+                    "target_duration": calc_target_duration,
                     "emotion": segment.get("emotion")
                 }
-            elif isinstance(seg_voice_cfg, dict) and "emotion" not in seg_voice_cfg and "emotion" in segment:
-                seg_voice_cfg["emotion"] = segment.get("emotion")
+            elif isinstance(seg_voice_cfg, dict):
+                if "target_duration" not in seg_voice_cfg or seg_voice_cfg["target_duration"] is None:
+                    seg_voice_cfg["target_duration"] = calc_target_duration
+                if "speaker_id" not in seg_voice_cfg and "speaker_id" in segment:
+                    seg_voice_cfg["speaker_id"] = segment.get("speaker_id")
+                if "emotion" not in seg_voice_cfg and "emotion" in segment:
+                    seg_voice_cfg["emotion"] = segment.get("emotion")
+                if "voice_id" not in seg_voice_cfg and "voice_id" in segment:
+                    seg_voice_cfg["voice_id"] = segment.get("voice_id")
         else:
             raise TTSValidationError(
                 f"Unsupported segment type: {type(segment).__name__}. "
@@ -213,11 +222,54 @@ class TTSService:
                 voice_config=seg_voice_cfg
             )
 
+            dur_val = float(meta.get("duration", 0.0) or 0.0)
+            provider_status = str(meta.get("status", "completed")).lower()
+            provider_ok = meta.get("success", True)
+            has_text = bool(text and text.strip())
+
+            if (
+                not provider_ok
+                or provider_status == "failed"
+                or (
+                    has_text
+                    and (
+                        not internal_path.exists()
+                        or internal_path.stat().st_size <= 44
+                        or dur_val <= 0.0
+                    )
+                )
+            ):
+                if has_text and internal_path.exists():
+                    try:
+                        internal_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                err_detail = meta.get("error") or f"TTS provider '{self.provider.provider_name}' returned empty or failed audio."
+                logger.error(f"TTS failure for segment {seg_id}: {err_detail}")
+                return TTSSegmentResult(
+                    segment_id=seg_id,
+                    text=text,
+                    target_language=canonical_lang,
+                    duration=0.0,
+                    audio_id=audio_id,
+                    storage_key=storage_key,
+                    audio_format="wav",
+                    sample_rate=self.sample_rate,
+                    channels=1,
+                    status="failed",
+                    start=start,
+                    end=end,
+                    original_text=orig_text,
+                    error_message=str(err_detail),
+                    internal_path=None,
+                    synthesized_chunk_path=None
+                )
+
             result = TTSSegmentResult(
                 segment_id=seg_id,
                 text=text,
                 target_language=canonical_lang,
-                duration=float(meta.get("duration", 0.0)),
+                duration=dur_val,
                 audio_id=audio_id,
                 storage_key=storage_key,
                 audio_format=meta.get("audio_format", "wav"),
@@ -228,32 +280,56 @@ class TTSService:
                 end=end,
                 original_text=orig_text,
                 internal_path=str(internal_path),
-                synthesized_chunk_path=str(internal_path)  # Internal helper for orchestrator
+                synthesized_chunk_path=str(internal_path),  # Internal helper for orchestrator
+                metadata=dict(meta) if isinstance(meta, dict) else {},
             )
 
             return result
 
         except Exception as e:
             logger.exception(f"Failed to synthesize segment {seg_id} for text '{text[:30]}...': {e}")
-            # Generate fallback silence into internal storage
-            meta = self.provider.generate_silence(str(internal_path), duration=max(1.0, end - start))
+            if internal_path.exists():
+                try:
+                    internal_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            if not text or not text.strip():
+                meta = self.provider.generate_silence(str(internal_path), duration=max(1.0, end - start))
+                return TTSSegmentResult(
+                    segment_id=seg_id,
+                    text=text,
+                    target_language=canonical_lang,
+                    duration=float(meta.get("duration", 1.0)),
+                    audio_id=audio_id,
+                    storage_key=storage_key,
+                    audio_format="wav",
+                    sample_rate=self.sample_rate,
+                    channels=1,
+                    status="fallback_silence",
+                    start=start,
+                    end=end,
+                    original_text=orig_text,
+                    error_message=str(e),
+                    internal_path=str(internal_path),
+                    synthesized_chunk_path=str(internal_path)
+                )
             return TTSSegmentResult(
                 segment_id=seg_id,
                 text=text,
                 target_language=canonical_lang,
-                duration=float(meta.get("duration", 1.0)),
+                duration=0.0,
                 audio_id=audio_id,
                 storage_key=storage_key,
                 audio_format="wav",
                 sample_rate=self.sample_rate,
                 channels=1,
-                status="fallback_silence",
+                status="failed",
                 start=start,
                 end=end,
                 original_text=orig_text,
                 error_message=str(e),
-                internal_path=str(internal_path),
-                synthesized_chunk_path=str(internal_path)
+                internal_path=None,
+                synthesized_chunk_path=None
             )
 
     def synthesize_segments(
@@ -263,7 +339,8 @@ class TTSService:
         session_id: Optional[str] = None,
         slow: bool = False,
         voice_config: Optional[Dict[str, Any]] = None,
-        output_json_path: Optional[str] = None
+        output_json_path: Optional[str] = None,
+        progress_callback: Optional[Callable[[int, int, TTSSegmentResult], None]] = None
     ) -> TTSBatchResult:
         """
         Synthesizes a list of translated speech segments into individual audio chunks.
@@ -297,16 +374,70 @@ class TTSService:
         synthesized_segments: List[TTSSegmentResult] = []
         total_audio_duration = 0.0
 
-        for idx, seg in enumerate(segments):
-            res = self.synthesize_segment(
-                segment=seg,
-                target_lang=canonical_lang,
-                session_id=active_session,
-                slow=slow,
-                voice_config=voice_config
+        tts_concurrency = max(1, min(6, int(os.getenv("TTS_CONCURRENCY", str(getattr(BaseConfig, "TTS_CONCURRENCY", 4))))))
+        supports_parallel = (
+            len(segments) > 1
+            and tts_concurrency > 1
+            and self.provider.provider_name in ("indic_tts", "edge_tts", "gtts")
+        )
+
+        total_segments = len(segments)
+        log_interval = 10 if total_segments >= 20 else max(1, total_segments // 4)
+
+        def _notify_progress(done_count: int, seg_res: TTSSegmentResult) -> None:
+            if done_count == 1 or done_count == total_segments or (done_count % log_interval == 0):
+                elapsed_s = time.time() - t_start
+                pct = (done_count / float(max(1, total_segments))) * 100.0
+                logger.info(
+                    f"[TTS_PROGRESS] session='{active_session}' provider='{self.provider.provider_name}' "
+                    f"{done_count}/{total_segments} ({pct:.1f}%) elapsed={elapsed_s:.1f}s"
+                )
+            if progress_callback is not None:
+                try:
+                    progress_callback(done_count, total_segments, seg_res)
+                except Exception as cb_err:
+                    logger.debug(f"[TTS_PROGRESS] Non-fatal progress callback error: {cb_err}")
+
+        if supports_parallel:
+            max_workers = min(tts_concurrency, len(segments))
+            logger.info(
+                f"[TTS_PARALLEL] Dispatching {len(segments)} cloud TTS segments across "
+                f"{max_workers} bounded workers (cloud I/O + CPU DSP)."
             )
-            synthesized_segments.append(res)
-            total_audio_duration += res.duration
+            results_by_idx: Dict[int, TTSSegmentResult] = {}
+            completed_count = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                future_map = {
+                    pool.submit(
+                        self.synthesize_segment,
+                        seg,
+                        canonical_lang,
+                        active_session,
+                        slow,
+                        voice_config,
+                    ): idx
+                    for idx, seg in enumerate(segments)
+                }
+                for fut in concurrent.futures.as_completed(future_map):
+                    idx = future_map[fut]
+                    seg_res = fut.result()
+                    results_by_idx[idx] = seg_res
+                    completed_count += 1
+                    _notify_progress(completed_count, seg_res)
+            synthesized_segments = [results_by_idx[i] for i in range(len(segments))]
+            total_audio_duration = sum(r.duration for r in synthesized_segments)
+        else:
+            for idx, seg in enumerate(segments):
+                res = self.synthesize_segment(
+                    segment=seg,
+                    target_lang=canonical_lang,
+                    session_id=active_session,
+                    slow=slow,
+                    voice_config=voice_config
+                )
+                synthesized_segments.append(res)
+                total_audio_duration += res.duration
+                _notify_progress(idx + 1, res)
 
         wall_time = time.time() - t_start
         logger.info(
@@ -394,13 +525,26 @@ class TTSService:
             self.provider.generate_silence(dest_path, duration=1.0)
             return dest_path
 
-        self.provider.synthesize(
+        meta = self.provider.synthesize(
             text=text.strip(),
             target_lang=canonical_lang,
             output_path=dest_path,
             slow=slow,
             voice_config=voice_config
         )
+        dest_p = Path(dest_path)
+        if (
+            meta.get("success") is False
+            or str(meta.get("status", "")).lower() == "failed"
+            or not dest_p.exists()
+            or dest_p.stat().st_size <= 44
+        ):
+            if dest_p.exists():
+                try:
+                    dest_p.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            raise TTSSynthesisError(meta.get("error") or "TTS synthesis produced an empty or failed WAV output.")
 
         return dest_path
 

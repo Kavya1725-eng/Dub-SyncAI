@@ -122,7 +122,8 @@ class SpeakerVoiceRegistry:
         confidence: float = 0.85,
         reference_audio_path: Optional[str] = None,
         emotion_profile: Optional[Dict[str, Any]] = None,
-        speaker_index: int = 0
+        speaker_index: int = 0,
+        voice_override: Optional[str] = None
     ) -> SpeakerVoiceRecord:
         """
         Registers a speaker with their acoustic profile and assigns a deterministic target voice.
@@ -136,11 +137,31 @@ class SpeakerVoiceRegistry:
 
         emb_list = embedding.tolist() if isinstance(embedding, np.ndarray) else (embedding or [])
 
-        # Acoustic gender determination if not explicitly provided
-        eff_gender = gender.lower() if gender and gender.lower() in ("male", "female") else None
+        # Check user-selected voice-style override first
+        assigned_voice_prof = None
+        eff_gender = None
+        if voice_override:
+            v_ov = str(voice_override).strip().lower()
+            if v_ov in ("male", "masculine"):
+                eff_gender = "male"
+            elif v_ov in ("female", "feminine"):
+                eff_gender = "female"
+            else:
+                custom_prof = voice_registry.get_voice(voice_override)
+                if custom_prof:
+                    assigned_voice_prof = custom_prof
+                    eff_gender = custom_prof.gender
+                elif "gagan" in v_ov or "madhur" in v_ov or "male" in v_ov:
+                    eff_gender = "male"
+                elif "sapna" in v_ov or "swara" in v_ov or "female" in v_ov:
+                    eff_gender = "female"
+
+        # Acoustic gender determination if not overridden
+        if not eff_gender:
+            eff_gender = gender.lower() if gender and gender.lower() in ("male", "female") else None
         if not eff_gender:
             if f0_mean > 0:
-                eff_gender = "male" if f0_mean < 155.0 else "female"
+                eff_gender = "male" if (f0_mean < 172.0 and (spectral_centroid == 0.0 or spectral_centroid < 2000.0)) else "female"
             else:
                 eff_gender = "female" if (speaker_index % 2 == 1) else "male"
 
@@ -152,16 +173,55 @@ class SpeakerVoiceRegistry:
                 record.reference_audio_path = reference_audio_path
             if emotion_profile:
                 record.emotion_profile = emotion_profile
+            if voice_override:
+                if not assigned_voice_prof:
+                    existing_gender_count = sum(
+                        1 for sid, r in self._jobs[job_id].items()
+                        if sid != speaker_id and r.voice_gender == eff_gender
+                    )
+                    assigned_voice_prof = voice_registry.get_voice_for_speaker(
+                        target_language=t_lang,
+                        gender=eff_gender,
+                        speaker_index=existing_gender_count,
+                        speaker_id=speaker_id
+                    )
+                if assigned_voice_prof:
+                    record.target_voice_id = assigned_voice_prof.voice_id
+                    record.voice_gender = eff_gender
+                    record.voice_profile["voice_name"] = assigned_voice_prof.name
+                    record.voice_profile["routing_basis"] = "user_override"
             record.updated_at = now_iso
             return record
 
-        # Determine target voice based strictly on acoustic properties & language
-        assigned_voice_prof = voice_registry.get_voice_for_speaker(
-            target_language=t_lang,
-            gender=eff_gender,
-            speaker_index=speaker_index,
-            speaker_id=speaker_id
-        )
+        # Determine unique, non-colliding target voice for this speaker within the job
+        if not assigned_voice_prof:
+            used_voice_ids = {
+                r.target_voice_id
+                for sid, r in self._jobs[job_id].items()
+                if sid != speaker_id and r.target_voice_id
+            }
+            gender_pool = voice_registry.get_voices_for_language(t_lang, gender=eff_gender)
+            unused_in_gender = [v for v in gender_pool if v.voice_id not in used_voice_ids]
+
+            if unused_in_gender:
+                assigned_voice_prof = unused_in_gender[0]
+            else:
+                # Try any unused voice in the target language so speakers remain distinguishable
+                all_lang_voices = voice_registry.get_voices_for_language(t_lang)
+                unused_any = [v for v in all_lang_voices if v.voice_id not in used_voice_ids]
+                if unused_any:
+                    assigned_voice_prof = unused_any[0]
+                    eff_gender = assigned_voice_prof.gender
+                else:
+                    existing_gender_count = sum(
+                        1 for r in self._jobs[job_id].values() if r.voice_gender == eff_gender
+                    )
+                    assigned_voice_prof = voice_registry.get_voice_for_speaker(
+                        target_language=t_lang,
+                        gender=eff_gender,
+                        speaker_index=existing_gender_count,
+                        speaker_id=speaker_id
+                    )
 
         voice_id = assigned_voice_prof.voice_id if assigned_voice_prof else f"{t_lang}_{eff_gender}_01"
 
@@ -171,7 +231,8 @@ class SpeakerVoiceRegistry:
             "voice_name": assigned_voice_prof.name if assigned_voice_prof else voice_id,
             "pitch_offset": assigned_voice_prof.pitch_offset if assigned_voice_prof else 0.0,
             "speed_factor": assigned_voice_prof.speed_factor if assigned_voice_prof else 1.0,
-            "routing_basis": "acoustic_features"
+            "routing_basis": "user_override" if voice_override else "acoustic_features",
+            "voice_generation_mode": "preset_voice_assignment",
         }
 
         record = SpeakerVoiceRecord(
@@ -196,6 +257,26 @@ class SpeakerVoiceRegistry:
         )
         return record
 
+    def update_speaker_voice_override(
+        self,
+        job_id: str,
+        speaker_id: str,
+        new_voice_id: str,
+        target_language: str = "hi"
+    ) -> SpeakerVoiceRecord:
+        """
+        Safely updates the assigned dubbed voice for a speaker in an existing job,
+        preserving their persistent acoustic embedding and metadata.
+        """
+        existing = self.get_speaker(job_id, speaker_id)
+        lang = existing.target_language if existing else ("hi" if target_language.lower().startswith("hi") else "kn")
+        return self.register_or_update_speaker(
+            job_id=job_id,
+            speaker_id=speaker_id,
+            target_language=lang,
+            voice_override=new_voice_id,
+        )
+
     def get_speaker(self, job_id: str, speaker_id: str) -> Optional[SpeakerVoiceRecord]:
         """Retrieves registered speaker record."""
         return self._jobs.get(job_id, {}).get(speaker_id)
@@ -203,6 +284,8 @@ class SpeakerVoiceRegistry:
     def get_all_speakers_for_job(self, job_id: str) -> Dict[str, SpeakerVoiceRecord]:
         """Retrieves all registered speaker records for a job."""
         return self._jobs.get(job_id, {}).copy()
+
+    get_job_speakers = get_all_speakers_for_job
 
     def find_matching_speaker_by_embedding(
         self,

@@ -38,11 +38,12 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from app import app, db
+from app import create_app, db
 from models.user import User
 from models.job import DubbingJob
 from services.dubbing_pipeline import PipelineStage
 from config import BaseConfig, DevelopmentConfig, TestingConfig, ProductionConfig
+app = create_app(TestingConfig)
 from services.model_license_registry import model_license_registry, ModelLicenseEntry
 from services.providers.base_provider import BaseAIProvider, CommercialLicenseViolationError
 from services.providers.translation import NLLBTranslationProvider, CommercialTranslationProvider
@@ -238,10 +239,10 @@ def test_11_duration_limit():
 # 12. FILE SIZE LIMIT
 # =============================================================================
 def test_12_file_size_limit():
-    """Verify configured file size constraints."""
+    """Verify configured file size constraints (1 GB = 1,073,741,824 bytes)."""
     max_upload_bytes = BaseConfig.MAX_CONTENT_LENGTH
-    assert max_upload_bytes >= 50 * 1024 * 1024  # At least 50MB
-    assert BaseConfig.MAX_URL_VIDEO_SIZE_MB == 50
+    assert max_upload_bytes == 1024 * 1024 * 1024  # 1 GB
+    assert BaseConfig.MAX_URL_VIDEO_SIZE_MB == 1024
 
 
 # =============================================================================

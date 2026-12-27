@@ -30,12 +30,13 @@ from utils.validators import validate_video_duration, MAX_VIDEO_DURATION_SECONDS
 from services.global_timeline_service import global_timeline_service, VideoSegmentPartition
 
 
+from config import TestingConfig
+
+
 @pytest.fixture
 def app_ctx():
-    """Create Flask application context for testing."""
-    app = create_app()
-    app.config["TESTING"] = True
-    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+    """Create isolated in-memory Flask application context for testing."""
+    app = create_app(TestingConfig)
     with app.app_context():
         db.create_all()
         yield app
@@ -240,3 +241,70 @@ def test_api_job_segments_and_manifest(client, app_ctx, tmp_path):
     m_data = res_m.get_json()
     assert m_data["success"] is True
     assert m_data["manifest"]["segment_count"] == 3
+
+
+# ==============================================================================
+# 5. Prompt 5.1 Tiny Trailing-Segment Absorption Tests
+# ==============================================================================
+
+def test_tiny_trailing_segment_absorbed_above_10_minutes():
+    """600.07s .. 615.0s absorbs tiny trailing sliver into 1 partition preserving exact duration."""
+    for dur in (600.07, 600.5, 605.0, 615.0):
+        parts = global_timeline_service.compute_partitions(dur)
+        assert len(parts) == 1, f"Expected 1 partition for {dur}s, got {len(parts)}"
+        assert parts[0].start_seconds == 0.0
+        assert parts[0].end_seconds == round(dur, 2)
+        assert parts[0].duration_seconds == round(dur, 2)
+        assert parts[0].boundary_adjusted is True
+        assert parts[0].boundary_adjustment_reason == "tiny_trailing_segment_absorbed"
+        ok, errs = global_timeline_service.validate_partitions_integrity(parts, dur)
+        assert ok is True, errs
+
+
+def test_tiny_trailing_segment_absorbed_above_20_minutes():
+    """1200.07s .. 1215.0s absorbs tiny trailing sliver into Part 2 (2 partitions total)."""
+    for dur in (1200.07, 1208.0, 1215.0):
+        parts = global_timeline_service.compute_partitions(dur)
+        assert len(parts) == 2, f"Expected 2 partitions for {dur}s, got {len(parts)}"
+        assert parts[0].start_seconds == 0.0 and parts[0].end_seconds == 600.0
+        assert parts[1].start_seconds == 600.0 and parts[1].end_seconds == round(dur, 2)
+        assert parts[1].boundary_adjusted is True
+        assert parts[1].boundary_adjustment_reason == "tiny_trailing_segment_absorbed"
+        ok, errs = global_timeline_service.validate_partitions_integrity(parts, dur)
+        assert ok is True, errs
+
+
+def test_trailing_segment_beyond_threshold_and_forward_snap_guard():
+    """615.5s and 620.0s split cleanly without forward-snapping into a <15s final sliver."""
+    p_split = global_timeline_service.compute_partitions(615.5)
+    assert len(p_split) == 2
+    assert p_split[0].duration_seconds == 600.0
+    assert p_split[1].duration_seconds == 15.5
+
+    # Straddling sentence ends at 612.0s (which would leave only 8.0s < 15.0s if snapped forward);
+    # guard must snap back to 596.0s instead so Part 2 is 24.0s (>= 15.0s).
+    speech_segs = [
+        {"start": 596.0, "end": 612.0, "text": "Long sentence crossing near the tail."}
+    ]
+    snapped = global_timeline_service.compute_partitions(620.0, speech_segments=speech_segs, boundary_window_sec=15.0)
+    assert len(snapped) == 2
+    assert snapped[0].end_seconds == 596.0
+    assert snapped[1].start_seconds == 596.0
+    assert snapped[1].duration_seconds == 24.0
+    assert all(p.duration_seconds >= 15.0 for p in snapped)
+    ok, errs = global_timeline_service.validate_partitions_integrity(snapped, 620.0)
+    assert ok is True, errs
+
+
+def test_boundary_sweep_chronological_continuity():
+    """Sweep across critical durations preserves chronological continuity, zero gaps, and exact totals."""
+    for dur in (599.9, 600.0, 600.07, 615.0, 615.1, 900.0, 1200.0, 1200.07, 1215.0, 1215.1, 1484.38, 1500.0):
+        parts = global_timeline_service.compute_partitions(dur)
+        assert parts[0].start_seconds == 0.0
+        assert parts[-1].end_seconds == round(dur, 2)
+        assert sum(p.duration_seconds for p in parts) == pytest.approx(round(dur, 2), abs=0.05)
+        for i in range(len(parts) - 1):
+            assert parts[i].end_seconds == parts[i + 1].start_seconds
+            assert parts[i].part_index < parts[i + 1].part_index
+        ok, errs = global_timeline_service.validate_partitions_integrity(parts, dur)
+        assert ok is True, f"Failed integrity at {dur}s: {errs}"

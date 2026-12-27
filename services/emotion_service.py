@@ -113,13 +113,13 @@ class EmotionService:
         pitch_range = 40.0
         if LIBROSA_AVAILABLE:
             try:
-                f0, voiced_flag, voiced_probs = librosa.pyin(
+                yin_f0 = librosa.yin(
                     audio_slice,
-                    fmin=librosa.note_to_hz('C2'),
-                    fmax=librosa.note_to_hz('C7'),
-                    sr=sr
+                    fmin=65,
+                    fmax=500,
+                    sr=sr,
                 )
-                valid_f0 = f0[voiced_flag & (voiced_probs > 0.45)]
+                valid_f0 = yin_f0[(yin_f0 >= 70.0) & (yin_f0 <= 480.0)]
                 if len(valid_f0) >= 5:
                     pitch_mean = float(np.mean(valid_f0))
                     pitch_std = float(np.std(valid_f0))

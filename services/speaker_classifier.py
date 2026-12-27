@@ -116,33 +116,45 @@ class SpeakerClassifierService:
             self.device = str(device)
         else:
             self.device = str(device_manager.get_device())
-        logger.info(f"SpeakerClassifierService initialized on device: {self.device}")
+        # Acoustic feature extraction (Librosa MFCC/YIN/spectral) executes on CPU DSP kernels.
+        self.actual_inference_device = "cpu"
+        self.cpu_fallback_reason = "librosa_dsp_acoustic_feature_extraction"
+        logger.info(f"SpeakerClassifierService initialized (configured_device={self.device}, dsp_execution=cpu)")
 
     def extract_speaker_embedding(self, audio_slice: np.ndarray, sr: int = 16000) -> np.ndarray:
         """
-        Extracts 64-dimensional normalized acoustic speaker embedding
-        combining MFCCs, Delta MFCCs, Spectral Centroid, and Zero-Crossing Rate.
+        Extracts 64-dimensional volume-invariant normalized acoustic speaker embedding
+        combining MFCC[1:20] (excluding c0 amplitude), Delta-MFCCs, Spectral Centroid,
+        and Spectral Contrast.
         """
         if len(audio_slice) < int(0.15 * sr):
             return np.zeros(64, dtype=np.float32)
 
-        mfcc = librosa.feature.mfcc(y=audio_slice, sr=sr, n_mfcc=20)
+        rms = float(np.sqrt(np.mean(audio_slice ** 2)))
+        slice_norm = (audio_slice / (rms + 1e-6)).astype(np.float32) if rms > 1e-6 else audio_slice
+
+        mfcc_full = librosa.feature.mfcc(y=slice_norm, sr=sr, n_mfcc=20)
+        mfcc = mfcc_full[1:20, :] if mfcc_full.shape[0] > 1 else mfcc_full  # 19 dims
         if mfcc.shape[1] >= 3:
             w = min(9, mfcc.shape[1] if mfcc.shape[1] % 2 == 1 else mfcc.shape[1] - 1)
+            w = max(3, w)
             delta = librosa.feature.delta(mfcc, width=w)
         else:
             delta = np.zeros_like(mfcc)
-        spec_cent = librosa.feature.spectral_centroid(y=audio_slice, sr=sr)
-        zcr = librosa.feature.zero_crossing_rate(audio_slice)
+        spec_cent = librosa.feature.spectral_centroid(y=slice_norm, sr=sr)
+        try:
+            spec_contrast = librosa.feature.spectral_contrast(y=slice_norm, sr=sr, n_bands=4)
+            contrast_mean = np.mean(spec_contrast, axis=1)  # 5 dims
+        except Exception:
+            contrast_mean = np.zeros(5, dtype=np.float32)
 
         feat = np.concatenate([
-            np.mean(mfcc, axis=1),        # 20
-            np.std(mfcc, axis=1),         # 20
-            np.mean(delta, axis=1),       # 20
+            np.mean(mfcc, axis=1),        # 19
+            np.std(mfcc, axis=1),         # 19
+            np.mean(delta, axis=1),       # 19
             np.mean(spec_cent, axis=1),   # 1
             np.std(spec_cent, axis=1),    # 1
-            np.mean(zcr, axis=1),         # 1
-            np.std(zcr, axis=1)           # 1 = total 64 dims
+            contrast_mean,                # 5 -> total 64 dims
         ])
         norm = np.linalg.norm(feat)
         return (feat / norm).astype(np.float32) if norm > 0 else np.zeros(64, dtype=np.float32)
@@ -187,7 +199,28 @@ class SpeakerClassifierService:
             audio_slices: List[np.ndarray] = []
             embeddings_list: List[np.ndarray] = []
 
-            for seg in segs:
+            # For long videos (10-25 min) with dozens of segments per speaker, sample up to 12
+            # longest segments capped at <=45s active speech so YIN/PYIN remains fast while preserving
+            # full segment index list and speaking duration metadata across all turns.
+            if len(segs) > 12:
+                segs_by_dur = sorted(
+                    segs,
+                    key=lambda s: max(0.0, float(s["end"]) - float(s["start"])),
+                    reverse=True,
+                )
+                sample_segs: List[Dict[str, Any]] = []
+                acc_sample_sec = 0.0
+                for s_cand in segs_by_dur:
+                    s_dur = max(0.0, float(s_cand["end"]) - float(s_cand["start"]))
+                    if len(sample_segs) >= 12 or (sample_segs and acc_sample_sec + s_dur > 45.0):
+                        break
+                    sample_segs.append(s_cand)
+                    acc_sample_sec += s_dur
+                sample_segs.sort(key=lambda s: s["start"])
+            else:
+                sample_segs = segs
+
+            for seg in sample_segs:
                 start_samp = int(seg["start"] * sr)
                 end_samp = int(seg["end"] * sr)
                 if end_samp - start_samp < int(0.15 * sr):
@@ -202,6 +235,7 @@ class SpeakerClassifierService:
                     embeddings_list.append(emb)
 
                 # Extract F0 (pitch)
+                slice_f0_added = False
                 try:
                     f0, voiced_flag, voiced_probs = librosa.pyin(
                         slice_audio,
@@ -212,8 +246,19 @@ class SpeakerClassifierService:
                     voiced_f0 = f0[voiced_flag & (voiced_probs > 0.4)]
                     if len(voiced_f0) >= self.MIN_VOICED_FRAMES:
                         f0_values.extend(voiced_f0.tolist())
+                        slice_f0_added = True
                 except Exception as e:
                     logger.debug(f"pyin F0 extraction note for slice: {e}")
+
+                # Robust YIN fallback if pyin missed voiced frames
+                if not slice_f0_added:
+                    try:
+                        yin_f0 = librosa.yin(slice_audio, fmin=65, fmax=500, sr=sr)
+                        valid_yin = yin_f0[(yin_f0 >= 75) & (yin_f0 <= 450)]
+                        if len(valid_yin) >= self.MIN_VOICED_FRAMES:
+                            f0_values.extend(valid_yin.tolist())
+                    except Exception as ye:
+                        logger.debug(f"yin fallback note for slice: {ye}")
 
                 # Extract spectral centroid
                 try:
@@ -231,13 +276,35 @@ class SpeakerClassifierService:
             gender, confidence = self._estimate_gender_from_acoustics(mean_f0, mean_sc, len(f0_values))
             voice_prof = f"{gender}_voice" if gender in ("male", "female") else "unknown_voice"
 
-            # Save reference audio slice if requested
+            # Save high-SNR reference audio slice if requested (up to 5 cleanest slices, max 8.0s)
             ref_audio_path = None
+            ref_slice_texts: List[str] = []
+            ref_slice_ranges: List[List[float]] = []
             if output_dir and audio_slices:
-                combined_ref = np.concatenate(audio_slices[:3])
+                scored_items = []
+                for sl_audio, sl_seg in zip(audio_slices, segs):
+                    score = float(np.sqrt(np.mean(sl_audio ** 2))) * min(len(sl_audio), 3 * sr)
+                    scored_items.append((score, sl_audio, sl_seg))
+                scored_items.sort(key=lambda it: it[0], reverse=True)
+                chosen: List[np.ndarray] = []
+                chosen_segs: List[Dict[str, Any]] = []
+                acc_samples = 0
+                for _, sl, sl_seg in scored_items[:5]:
+                    chosen.append(sl)
+                    chosen_segs.append(sl_seg)
+                    acc_samples += len(sl)
+                    if acc_samples >= 8 * sr:
+                        break
+                # Keep reference slices ordered chronologically to match concatenated audio
+                paired = sorted(zip(chosen, chosen_segs), key=lambda pair: float(pair[1].get("start", 0.0)))
+                chosen = [p[0] for p in paired]
+                chosen_segs = [p[1] for p in paired]
+                combined_ref = np.concatenate(chosen)[:8 * sr]
                 ref_filename = f"{spk_id}_reference.wav"
                 ref_audio_path = str(Path(output_dir) / ref_filename)
                 sf.write(ref_audio_path, combined_ref, sr, subtype="PCM_16")
+                ref_slice_texts = [str(s.get("text", "")).strip() for s in chosen_segs if str(s.get("text", "")).strip()]
+                ref_slice_ranges = [[round(float(s.get("start", 0.0)), 3), round(float(s.get("end", 0.0)), 3)] for s in chosen_segs]
 
             profile = SpeakerProfile(
                 speaker_id=spk_id,
@@ -256,7 +323,12 @@ class SpeakerClassifierService:
                     "spectral_centroid_hz": round(mean_sc, 2),
                     "voiced_frames_count": len(f0_values),
                     "total_speaking_duration": round(sum(s["end"] - s["start"] for s in segs), 2),
-                    "embedding_dim": 64 if np.any(avg_embedding) else 0
+                    "embedding_dim": 64 if np.any(avg_embedding) else 0,
+                    "is_uncertain": bool(confidence < 0.62),
+                    "actual_inference_device": self.actual_inference_device,
+                    "cpu_fallback_reason": self.cpu_fallback_reason,
+                    "ref_source_text_en": " ".join(ref_slice_texts).strip(),
+                    "ref_slice_ranges_s": ref_slice_ranges,
                 }
             )
             profiles[spk_id] = profile
@@ -264,6 +336,29 @@ class SpeakerClassifierService:
                 f"Classified Speaker '{spk_id}': Profile={voice_prof} "
                 f"(Conf: {confidence:.2f}, F0: {mean_f0:.1f}Hz, Centroid: {mean_sc:.1f}Hz, Embedding: {profile.embedding_available})"
             )
+
+        # Relative multi-speaker pitch differentiation check:
+        # If 2 speakers are present and both ended up with the same gender classification,
+        # but one has a distinctly lower acoustic pitch (<= 180 Hz with >= 25 Hz separation),
+        # differentiate them based purely on acoustic relative register.
+        if len(profiles) == 2:
+            spk_keys = list(profiles.keys())
+            p0, p1 = profiles[spk_keys[0]], profiles[spk_keys[1]]
+            f0_0 = p0.metrics.get("median_f0_hz", 0.0)
+            f0_1 = p1.metrics.get("median_f0_hz", 0.0)
+            if p0.gender == p1.gender and abs(f0_0 - f0_1) >= 25.0:
+                if f0_0 < f0_1 and f0_0 <= 180.0:
+                    p0.gender = "male"
+                    p0.voice_profile = "male_voice"
+                    p0.voice_type = "male"
+                    p0.gender_confidence = 0.75
+                    logger.info(f"Differentiated Speaker '{spk_keys[0]}' as male based on relative pitch ({f0_0:.1f}Hz < {f0_1:.1f}Hz)")
+                elif f0_1 < f0_0 and f0_1 <= 180.0:
+                    p1.gender = "male"
+                    p1.voice_profile = "male_voice"
+                    p1.voice_type = "male"
+                    p1.gender_confidence = 0.75
+                    logger.info(f"Differentiated Speaker '{spk_keys[1]}' as male based on relative pitch ({f0_1:.1f}Hz < {f0_0:.1f}Hz)")
 
         # Write speaker_profiles.json if output_dir provided
         if output_dir:
@@ -354,9 +449,17 @@ class SpeakerClassifierService:
                 if best_match and best_sim >= similarity_threshold:
                     seg_copy["speaker_id"] = best_match
                     seg_copy["reconciled_confidence"] = round(best_sim, 3)
+                    seg_copy["is_uncertain"] = False
+                elif best_match and best_sim < 0.65:
+                    # Similarity to all existing speakers is ambiguous: keep original label but mark uncertain
+                    canonical_speakers[original_spk] = emb
+                    seg_copy["speaker_id"] = original_spk
+                    seg_copy["reconciled_confidence"] = round(best_sim, 3)
+                    seg_copy["is_uncertain"] = True
                 else:
                     canonical_speakers[original_spk] = emb
                     seg_copy["speaker_id"] = original_spk
+                    seg_copy["is_uncertain"] = bool(seg_copy.get("is_uncertain", False))
             
             reconciled.append(seg_copy)
 

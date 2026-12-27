@@ -43,20 +43,14 @@ def cleanup_temp_files(*file_paths: str) -> None:
 
 
 def get_video_duration(video_path: str) -> float:
-    """Get video duration in seconds via ffprobe or cv2."""
+    """Get video duration in seconds via centralized media prober or cv2."""
     if not video_path or not os.path.exists(video_path):
         return 0.0
     try:
-        import subprocess
-        import json
-        cmd = [
-            "ffprobe", "-v", "quiet", "-print_format", "json",
-            "-show_format", "-show_streams", str(video_path)
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        data = json.loads(result.stdout)
-        if "format" in data and "duration" in data["format"]:
-            return float(data["format"]["duration"])
+        from utils.ffmpeg_utils import probe_media_info
+        info = probe_media_info(video_path)
+        if info.get("duration", 0.0) > 0:
+            return float(info["duration"])
     except Exception:
         pass
 

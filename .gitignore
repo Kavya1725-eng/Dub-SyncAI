@@ -41,7 +41,7 @@ database/*.db
 database/*.sqlite
 database/*.sqlite3
 
-# Runtime storage & temp directories
+# Runtime storage, backups & temp directories
 storage/*
 !storage/.gitkeep
 temp/*
@@ -54,7 +54,18 @@ logs/*
 !logs/.gitkeep
 scratch/*
 !scratch/.gitkeep
+backups/
+hf_cache/
+dubsync_voice/
+*.log
 temp_test.mp4
+
+# Additional sensitive credential patterns
+cookies*.txt
+credentials*.json
+service-account*.json
+*worker*token*
+*.secret
 
 # Machine Learning Large Model Weights & Checkpoints (>50MB)
 models/checkpoints/*.pt
@@ -75,3 +86,5 @@ Thumbs.db
 *.swp
 *.swo
 *~
+.neon
+node_modules/

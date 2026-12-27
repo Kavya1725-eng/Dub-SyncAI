@@ -293,7 +293,7 @@ class URLVideoServiceTestCase(unittest.TestCase):
 
             with self.assertRaises(VideoDownloadError) as ctx:
                 adapter.inspect_url("https://www.youtube.com/watch?v=PRIVATE_VIDEO")
-            self.assertIn("private, restricted, protected", str(ctx.exception))
+            self.assertIn("is private", str(ctx.exception).lower())
 
 
 if __name__ == "__main__":

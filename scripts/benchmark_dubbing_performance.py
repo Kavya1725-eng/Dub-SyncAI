@@ -35,46 +35,40 @@ from services.quality_profile import QualityProfileManager, QualityProfileName
 
 
 def probe_media(file_path: str) -> Dict[str, Any]:
-    """Inspects media file using ffprobe."""
+    """Inspects media file using the centralized media prober."""
     if not os.path.exists(file_path):
         return {"error": "File does not exist"}
     try:
-        cmd = [
-            "ffprobe",
-            "-v", "error",
-            "-show_entries", "format=duration,size,bit_rate:stream=codec_name,codec_type,width,height,r_frame_rate,sample_rate,nb_frames,duration",
-            "-of", "json",
-            file_path
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        data = json.loads(res.stdout)
-        
-        format_info = data.get("format", {})
-        streams = data.get("streams", [])
-        
-        video_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
-        audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), {})
-        
-        # Calculate FPS
-        fps_str = video_stream.get("r_frame_rate", "0/1")
+        from utils.ffmpeg_utils import probe_media_info
+        info = probe_media_info(file_path)
+        video_stream = info.get("video", {}) or {}
+        audio_stream = info.get("audio", {}) or {}
+        fps = float(video_stream.get("fps") or 0.0)
+        dur = float(info.get("duration") or 0.0)
+        size_bytes = int(os.path.getsize(file_path)) if os.path.exists(file_path) else 0
+        bitrate = int((size_bytes * 8) / dur) if dur > 0 else 0
+        nb_frames = 0
         try:
-            num, den = map(int, fps_str.split('/'))
-            fps = round(num / den, 2) if den != 0 else 0.0
+            import cv2
+            cap = cv2.VideoCapture(str(file_path))
+            if cap.isOpened():
+                nb_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            cap.release()
         except Exception:
-            fps = 0.0
+            pass
 
         return {
-            "duration": float(format_info.get("duration", 0.0)),
-            "size_bytes": int(format_info.get("size", 0)),
-            "bitrate": int(format_info.get("bit_rate", 0)) if format_info.get("bit_rate") else 0,
-            "width": int(video_stream.get("width", 0)) if video_stream.get("width") else 0,
-            "height": int(video_stream.get("height", 0)) if video_stream.get("height") else 0,
-            "fps": fps,
-            "video_frames": int(video_stream.get("nb_frames", 0)) if video_stream.get("nb_frames") else 0,
-            "video_codec": video_stream.get("codec_name", ""),
-            "audio_codec": audio_stream.get("codec_name", ""),
-            "audio_sample_rate": int(audio_stream.get("sample_rate", 0)) if audio_stream.get("sample_rate") else 0,
-            "audio_duration": float(audio_stream.get("duration", format_info.get("duration", 0.0)))
+            "duration": float(dur),
+            "size_bytes": size_bytes,
+            "bitrate": bitrate,
+            "width": int(video_stream.get("width", 0) or 0),
+            "height": int(video_stream.get("height", 0) or 0),
+            "fps": round(fps, 2),
+            "video_frames": nb_frames,
+            "video_codec": str(video_stream.get("codec_name", "")),
+            "audio_codec": str(audio_stream.get("codec_name", "")),
+            "audio_sample_rate": int(audio_stream.get("sample_rate", 0) or 0),
+            "audio_duration": float(audio_stream.get("duration", dur) or dur),
         }
     except Exception as e:
         return {"error": str(e)}

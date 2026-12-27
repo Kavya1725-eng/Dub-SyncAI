@@ -2,8 +2,10 @@ import os
 import queue
 import threading
 from pathlib import Path
-from flask import Blueprint, request, jsonify, current_app, Response, send_file
+from typing import Optional
+from flask import Blueprint, request, jsonify, current_app, Response, send_file, session
 from flask_login import current_user
+from config import BaseConfig
 from database.db import db
 from models.job import DubbingJob, JobStepLog
 from models.dictionary import CustomDictionaryEntry
@@ -36,14 +38,35 @@ def check_job_api_auth(job: DubbingJob) -> bool:
     return True
 
 
-def async_run_pipeline(app, job_id: str):
-    """Executes dubbing pipeline within Flask application context in a separate thread."""
+def async_run_pipeline(app, job_id: str) -> bool:
+    """Executes dubbing pipeline within Flask application context inside the bounded worker."""
     with app.app_context():
         pipeline = DubbingPipelineService(app)
-        pipeline.run(job_id)
+        return bool(pipeline.run(job_id))
 
 
 from services.upload_service import VideoUploadService
+
+
+def _build_api_upload_service() -> VideoUploadService:
+    """Create VideoUploadService configured with centralized app upload limits."""
+    return VideoUploadService(
+        upload_folder=current_app.config["UPLOAD_FOLDER"],
+        max_size_bytes=current_app.config.get("MAX_CONTENT_LENGTH", BaseConfig.MAX_CONTENT_LENGTH),
+        max_duration_seconds=current_app.config.get("MAX_VIDEO_DURATION_SECONDS", BaseConfig.MAX_VIDEO_DURATION_SECONDS),
+        chunk_size=current_app.config.get("UPLOAD_CHUNK_SIZE", BaseConfig.UPLOAD_CHUNK_SIZE),
+        min_free_disk_bytes=current_app.config.get("MIN_FREE_DISK_BUFFER_BYTES", BaseConfig.MIN_FREE_DISK_BUFFER_BYTES),
+        strict_media_validation=bool(
+            current_app.config.get("STRICT_MEDIA_VALIDATION", not current_app.config.get("TESTING", False))
+        ),
+    )
+
+
+def _parse_expected_upload_size() -> Optional[int]:
+    raw_exp_size = (request.headers.get("X-Upload-File-Size") or "").strip()
+    if raw_exp_size.isdigit() and int(raw_exp_size) > 0:
+        return int(raw_exp_size)
+    return None
 
 @api_bp.route("/profiles", methods=["GET"])
 @api_bp.route("/quality-profiles", methods=["GET"])
@@ -89,12 +112,131 @@ def check_video_url():
         return jsonify({"success": False, "error": f"Security restriction: {str(e)}"}), 400
     except UnsupportedURLError as e:
         return jsonify({"success": False, "error": str(e)}), 400
-    except Exception as e:
+    except URLVideoServiceError as e:
         logger.warning(f"URL check failed for {url}: {e}")
+        return jsonify({"success": False, "error": str(e)}), 400
+    except Exception as e:
+        logger.warning(f"URL check unexpected failure for {url}: {type(e).__name__}: {e}")
         return jsonify({
             "success": False,
-            "error": "Unable to import this video from the provided URL. The video may be private, restricted, protected, or unsupported."
+            "error": "Unable to inspect this video URL due to an unexpected error. Please try again or upload the MP4 file directly."
         }), 400
+
+
+@api_bp.route("/video/import-url", methods=["POST"])
+def import_video_url():
+    """
+    Actually downloads and physically verifies an online video URL (size, duration,
+    readable video + audio streams), binding it to the current user/session via an
+    opaque `import_id` so Start Dubbing can safely consume it without re-downloading.
+    """
+    import hmac
+    import uuid
+
+    if current_app.config.get("REQUIRE_UPLOAD_AUTH", False) and not current_user.is_authenticated:
+        return jsonify({"success": False, "state": "IMPORT_FAILED", "error": "Authentication required to import videos."}), 401
+
+    if current_app.config.get("WTF_CSRF_ENABLED", True) and not current_app.config.get("TESTING", False):
+        expected_csrf = session.get("_csrf_token") or ""
+        submitted_csrf = (request.form.get("csrf_token") or request.headers.get("X-CSRFToken") or "").strip()
+        if not expected_csrf or not submitted_csrf or not hmac.compare_digest(str(expected_csrf), str(submitted_csrf)):
+            return jsonify({"success": False, "state": "IMPORT_FAILED", "error": "Security token expired or invalid. Please refresh the page and try again."}), 403
+
+    data = request.get_json(silent=True) or request.form
+    url = (data.get("url") or data.get("video_url") or "").strip()
+    if not url:
+        return jsonify({"success": False, "state": "IMPORT_FAILED", "error": "Please enter a valid video URL to import."}), 400
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    upload_folder.mkdir(parents=True, exist_ok=True)
+
+    url_service = URLVideoService(target_folder=upload_folder)
+    url_service.max_size_bytes = int(current_app.config.get("MAX_URL_VIDEO_SIZE_MB", BaseConfig.MAX_URL_VIDEO_SIZE_MB)) * 1024 * 1024
+    url_service.max_duration_sec = float(current_app.config.get("MAX_URL_VIDEO_DURATION_SECONDS", BaseConfig.MAX_URL_VIDEO_DURATION_SECONDS))
+    url_service.timeout_sec = int(current_app.config.get("URL_DOWNLOAD_TIMEOUT_SECONDS", BaseConfig.URL_DOWNLOAD_TIMEOUT_SECONDS))
+    if not url_service.is_valid_url(url):
+        return jsonify({
+            "success": False,
+            "state": "IMPORT_FAILED",
+            "error": "Invalid video URL. Scheme must be http/https and cannot access local or private networks."
+        }), 400
+
+    try:
+        meta = url_service.download_video(url, require_audio=True)
+        dl_path = Path(meta.downloaded_path) if meta.downloaded_path else None
+        if not dl_path or not dl_path.exists() or dl_path.stat().st_size <= 0:
+            raise VideoDownloadError("Downloaded video file is missing or empty after import.")
+
+        import_id = uuid.uuid4().hex
+        user_id = current_user.id if current_user.is_authenticated else None
+        imported_map = dict(session.get("imported_url_videos") or {})
+        # Keep session compact (cap at 5 pending unstarted imports)
+        if len(imported_map) >= 5:
+            oldest_key = next(iter(imported_map))
+            imported_map.pop(oldest_key, None)
+
+        imported_map[import_id] = {
+            "import_id": import_id,
+            "user_id": user_id,
+            "source_url": url,
+            "provider": meta.provider,
+            "title": meta.title,
+            "original_filename": meta.original_filename,
+            "stored_filename": dl_path.name,
+            "video_path": str(dl_path.resolve()),
+            "file_size_bytes": int(meta.file_size_bytes),
+            "duration_seconds": round(float(meta.duration_seconds), 2),
+            "resolution": list(meta.resolution),
+            "fps": round(float(meta.fps), 2),
+            "video_codec": meta.video_codec,
+            "audio_codec": meta.audio_codec,
+            "has_video": bool(meta.details.get("has_video", True)),
+            "has_audio": bool(meta.details.get("has_audio", True)),
+        }
+        session["imported_url_videos"] = imported_map
+        session.modified = True
+
+        public_meta = {
+            "import_id": import_id,
+            "provider": meta.provider,
+            "title": meta.title,
+            "original_filename": meta.original_filename,
+            "file_size_bytes": int(meta.file_size_bytes),
+            "duration_seconds": round(float(meta.duration_seconds), 2),
+            "resolution": list(meta.resolution),
+            "fps": round(float(meta.fps), 2),
+            "video_codec": meta.video_codec,
+            "audio_codec": meta.audio_codec,
+            "has_video": bool(meta.details.get("has_video", True)),
+            "has_audio": bool(meta.details.get("has_audio", True)),
+            "is_downloaded": True,
+        }
+        logger.info(
+            f"[URL_IMPORT_BOUND] import_id={import_id} user_id={user_id} file={dl_path.name} "
+            f"bytes={meta.file_size_bytes} dur={meta.duration_seconds:.2f}s res={meta.resolution}"
+        )
+        return jsonify({
+            "success": True,
+            "state": "IMPORT_COMPLETED",
+            "import_id": import_id,
+            "metadata": public_meta,
+        }), 200
+    except SSRFSecurityError as e:
+        return jsonify({"success": False, "state": "IMPORT_FAILED", "error": f"Security restriction: {str(e)}"}), 400
+    except VideoSizeLimitExceededError as e:
+        return jsonify({"success": False, "state": "IMPORT_FAILED", "error": str(e)}), 413
+    except VideoDurationExceededError as e:
+        return jsonify({"success": False, "state": "IMPORT_FAILED", "error": str(e)}), 400
+    except URLVideoServiceError as e:
+        logger.warning(f"URL import failed for {url}: {e}")
+        return jsonify({"success": False, "state": "IMPORT_FAILED", "error": str(e)}), 400
+    except Exception as e:
+        logger.exception(f"Unexpected URL import failure for {url}: {e}")
+        return jsonify({
+            "success": False,
+            "state": "IMPORT_FAILED",
+            "error": "Unable to download and verify this video from the provided URL."
+        }), 500
 
 
 @api_bp.route("/upload", methods=["POST"])
@@ -103,16 +245,16 @@ def api_upload():
     Dedicated REST endpoint for secure video upload & validation.
     Returns JSON metadata without exposing server filesystem paths.
     """
+    if current_app.config.get("REQUIRE_UPLOAD_AUTH", False) and not current_user.is_authenticated:
+        return jsonify({"success": False, "error": "Authentication required to upload videos."}), 401
+
     file = request.files.get("video")
-    source_accent = request.form.get("source_accent", "indian").strip().lower()
+    source_accent = request.form.get("source_accent", "universal").strip().lower()
     target_language = request.form.get("target_language", "hi").strip().lower()
-    quality_profile = request.form.get("quality_profile", current_app.config.get("DUBBING_QUALITY_PROFILE", "fast")).strip().lower()
+    quality_profile = request.form.get("quality_profile", current_app.config.get("DUBBING_QUALITY_PROFILE", QualityProfileManager.get_default_profile_name())).strip().lower()
     email_recipient = request.form.get("email", "").strip()
 
-    upload_service = VideoUploadService(
-        upload_folder=current_app.config["UPLOAD_FOLDER"],
-        max_size_bytes=current_app.config.get("MAX_CONTENT_LENGTH", 50 * 1024 * 1024)
-    )
+    upload_service = _build_api_upload_service()
 
     user_id = current_user.id if current_user.is_authenticated else None
     job, error_msg = upload_service.process_and_save(
@@ -121,11 +263,12 @@ def api_upload():
         source_accent=source_accent,
         target_language=target_language,
         email_recipient=email_recipient,
-        quality_profile=quality_profile
+        quality_profile=quality_profile,
+        expected_size=_parse_expected_upload_size(),
     )
 
     if error_msg:
-        return jsonify({"success": False, "error": error_msg}), 400
+        return jsonify({"success": False, "error": error_msg}), upload_service.last_error_code
 
     return jsonify({
         "success": True,
@@ -143,10 +286,13 @@ def create_job():
     """
     Accepts video upload (file or URL) and initiates the real AI dubbing pipeline.
     """
+    if current_app.config.get("REQUIRE_UPLOAD_AUTH", False) and not current_user.is_authenticated:
+        return jsonify({"success": False, "error": "Authentication required to upload videos."}), 401
+
     source_language = request.form.get("source_language", "en").strip().lower()
     source_accent = request.form.get("source_accent", "universal").strip().lower()
     target_language = request.form.get("target_language", "hi").strip().lower()
-    quality_profile = request.form.get("quality_profile", current_app.config.get("DUBBING_QUALITY_PROFILE", "fast")).strip().lower()
+    quality_profile = request.form.get("quality_profile", current_app.config.get("DUBBING_QUALITY_PROFILE", QualityProfileManager.get_default_profile_name())).strip().lower()
     email_recipient = request.form.get("email", "").strip()
     save_to_history = request.form.get("save_to_history", "true").lower() == "true"
     input_mode = request.form.get("input_mode", "").strip().lower()
@@ -223,7 +369,9 @@ def create_job():
             db.session.commit()
         except SSRFSecurityError as e:
             return jsonify({"success": False, "error": f"Security restriction: {str(e)}"}), 400
-        except (VideoDurationExceededError, VideoSizeLimitExceededError) as e:
+        except VideoSizeLimitExceededError as e:
+            return jsonify({"success": False, "error": str(e)}), 413
+        except VideoDurationExceededError as e:
             return jsonify({"success": False, "error": str(e)}), 400
         except URLVideoServiceError as e:
             logger.warning(f"URL video download failed for {video_url}: {e}")
@@ -240,10 +388,7 @@ def create_job():
         if not file or not file.filename:
             return jsonify({"success": False, "error": "Please provide a valid video file."}), 400
 
-        upload_service = VideoUploadService(
-            upload_folder=current_app.config["UPLOAD_FOLDER"],
-            max_size_bytes=current_app.config.get("MAX_CONTENT_LENGTH", 50 * 1024 * 1024)
-        )
+        upload_service = _build_api_upload_service()
         user_id = current_user.id if current_user.is_authenticated else None
         job, error_msg = upload_service.process_and_save(
             file=file,
@@ -251,10 +396,11 @@ def create_job():
             source_accent=source_accent,
             target_language=target_language,
             email_recipient=email_recipient,
-            quality_profile=effective_profile
+            quality_profile=effective_profile,
+            expected_size=_parse_expected_upload_size(),
         )
         if error_msg:
-            return jsonify({"success": False, "error": error_msg}), 400
+            return jsonify({"success": False, "error": error_msg}), upload_service.last_error_code
         job.save_to_history = save_to_history
         db.session.commit()
 
@@ -263,10 +409,16 @@ def create_job():
 
     logger.info(f"Created DubbingJob ID: {job.id} (Input: {job.input_type}, Target: {target_language}, Profile: {job.quality_profile})")
 
-    # Launch AI Pipeline in background thread
-    app_obj = current_app._get_current_object()
-    thread = threading.Thread(target=async_run_pipeline, args=(app_obj, job.id), daemon=True)
-    thread.start()
+    # Launch AI Pipeline on bounded worker pool with GPU execution lock
+    if not current_app.config.get("TESTING") or current_app.config.get("ENABLE_TEST_WORKER"):
+        from services.job_worker import job_worker
+        app_obj = current_app._get_current_object()
+        job_worker.submit_job(
+            app_obj,
+            job.id,
+            runner_fn=async_run_pipeline,
+            job_label="dubbing_pipeline"
+        )
 
     return jsonify({
         "success": True,
@@ -334,11 +486,11 @@ def delete_job(job_id: str):
     return jsonify({"success": True, "message": f"Job {job_id} deleted successfully."})
 
 
-def async_run_lipsync(app, job_id: str):
-    """Executes Stage 10 lip sync within Flask application context in a separate thread."""
+def async_run_lipsync(app, job_id: str) -> bool:
+    """Executes Stage 10 lip sync within Flask application context inside the bounded worker."""
     with app.app_context():
         orchestrator = PipelineOrchestrator(app)
-        orchestrator.run_lipsync(job_id)
+        return bool(orchestrator.run_lipsync(job_id))
 
 
 @api_bp.route("/jobs/<job_id>/lipsync", methods=["POST"])
@@ -351,15 +503,23 @@ def trigger_lipsync(job_id: str):
     if not job:
         return jsonify({"success": False, "error": "Job not found."}), 404
 
+    if not check_job_api_auth(job):
+        return jsonify({"success": False, "error": "Unauthorized access to job."}), 403
+
     if not job.aligned_audio_path or not os.path.exists(job.aligned_audio_path):
         return jsonify({
             "success": False,
             "error": "Master aligned audio is not yet generated or verified for this job."
         }), 400
 
+    from services.job_worker import job_worker
     app_obj = current_app._get_current_object()
-    thread = threading.Thread(target=async_run_lipsync, args=(app_obj, job.id), daemon=True)
-    thread.start()
+    job_worker.submit_job(
+        app_obj,
+        job.id,
+        runner_fn=async_run_lipsync,
+        job_label="lipsync"
+    )
 
     return jsonify({
         "success": True,
@@ -393,11 +553,11 @@ from flask import Response
 import json
 
 
-def async_run_incremental_pipeline(app, job_id: str):
-    """Executes the incremental pipeline within Flask app context in a background thread."""
+def async_run_incremental_pipeline(app, job_id: str) -> bool:
+    """Executes the incremental pipeline within Flask app context inside the bounded worker."""
     with app.app_context():
         orchestrator = IncrementalPipelineOrchestrator(app)
-        orchestrator.run_incremental_pipeline(job_id)
+        return bool(orchestrator.run_incremental_pipeline(job_id))
 
 
 @api_bp.route("/jobs/incremental", methods=["POST"])
@@ -406,10 +566,13 @@ def create_incremental_job():
     Initiates the live/incremental progressive dubbing pipeline.
     Segments are processed through ASR -> NMT -> TTS -> Alignment -> Assembly -> Wav2Lip on the fly.
     """
+    if current_app.config.get("REQUIRE_UPLOAD_AUTH", False) and not current_user.is_authenticated:
+        return jsonify({"success": False, "error": "Authentication required to upload videos."}), 401
+
     source_language = request.form.get("source_language", "en").strip().lower()
     source_accent = request.form.get("source_accent", "universal").strip().lower()
     target_language = request.form.get("target_language", "hi").strip().lower()
-    quality_profile = request.form.get("quality_profile", current_app.config.get("DUBBING_QUALITY_PROFILE", "fast")).strip().lower()
+    quality_profile = request.form.get("quality_profile", current_app.config.get("DUBBING_QUALITY_PROFILE", QualityProfileManager.get_default_profile_name())).strip().lower()
     save_to_history = request.form.get("save_to_history", "true").lower() == "true"
     email_recipient = request.form.get("email", "").strip()
 
@@ -421,10 +584,7 @@ def create_incremental_job():
         return jsonify({"success": False, "error": "Video file upload is required for incremental dubbing."}), 400
 
     file = request.files["video"]
-    upload_service = VideoUploadService(
-        upload_folder=current_app.config["UPLOAD_FOLDER"],
-        max_size_bytes=current_app.config.get("MAX_CONTENT_LENGTH", 100 * 1024 * 1024)
-    )
+    upload_service = _build_api_upload_service()
     user_id = current_user.id if current_user.is_authenticated else None
     job, error_msg = upload_service.process_and_save(
         file=file,
@@ -432,20 +592,27 @@ def create_incremental_job():
         source_accent=source_accent,
         target_language=target_language,
         email_recipient=email_recipient,
-        quality_profile=quality_profile
+        quality_profile=quality_profile,
+        expected_size=_parse_expected_upload_size(),
     )
     if error_msg:
-        return jsonify({"success": False, "error": error_msg}), 400
+        return jsonify({"success": False, "error": error_msg}), upload_service.last_error_code
 
     job.save_to_history = save_to_history
     db.session.commit()
 
     logger.info(f"Created Incremental DubbingJob ID: {job.id} (Target: {target_language})")
 
-    # Launch Incremental Pipeline in background thread
-    app_obj = current_app._get_current_object()
-    thread = threading.Thread(target=async_run_incremental_pipeline, args=(app_obj, job.id), daemon=True)
-    thread.start()
+    # Launch Incremental Pipeline on bounded worker pool
+    if not current_app.config.get("TESTING") or current_app.config.get("ENABLE_TEST_WORKER"):
+        from services.job_worker import job_worker
+        app_obj = current_app._get_current_object()
+        job_worker.submit_job(
+            app_obj,
+            job.id,
+            runner_fn=async_run_incremental_pipeline,
+            job_label="incremental_pipeline"
+        )
 
     return jsonify({
         "success": True,
@@ -508,9 +675,20 @@ def get_incremental_status(job_id: str):
         return jsonify({"success": False, "error": "Unauthorized access to job status."}), 403
 
     history = PipelineEventBroker.get_history(job_id)
+    job_dict = job.to_dict()
+    if job.status not in ("completed", "COMPLETED", "failed", "FAILED"):
+        try:
+            from services.device_manager import device_manager
+            live_telemetry = device_manager.get_telemetry_snapshot()
+            if not isinstance(job_dict.get("processing_metadata"), dict):
+                job_dict["processing_metadata"] = {}
+            job_dict["processing_metadata"]["gpu_telemetry"] = live_telemetry
+        except Exception:
+            pass
+
     return jsonify({
         "success": True,
-        "job": job.to_dict(),
+        "job": job_dict,
         "events": history
     })
 
@@ -574,9 +752,9 @@ def create_dictionary_entry():
         }), 201
     except CustomDictionaryValidationError as ve:
         return jsonify({"success": False, "error": str(ve)}), 400
-    except Exception as e:
-        logger.error(f"Error creating dictionary entry: {e}")
-        return jsonify({"success": False, "error": f"Failed to create dictionary entry: {str(e)}"}), 500
+    except Exception:
+        logger.exception("Error creating dictionary entry")
+        return jsonify({"success": False, "error": "Unable to save dictionary entry right now. Please try again."}), 500
 
 
 @api_bp.route("/dictionary/<int:entry_id>", methods=["PUT", "PATCH"])
@@ -603,8 +781,9 @@ def update_dictionary_entry(entry_id: int):
         })
     except CustomDictionaryValidationError as ve:
         return jsonify({"success": False, "error": str(ve)}), 400
-    except Exception as e:
-        return jsonify({"success": False, "error": f"Failed to update entry: {str(e)}"}), 500
+    except Exception:
+        logger.exception("Error updating dictionary entry")
+        return jsonify({"success": False, "error": "Unable to update dictionary entry right now. Please try again."}), 500
 
 
 @api_bp.route("/dictionary/<int:entry_id>", methods=["DELETE"])
@@ -699,14 +878,16 @@ def get_job_manifest(job_id: str):
     if not check_job_api_auth(job):
         return jsonify({"success": False, "error": "Unauthorized access to job manifest."}), 403
 
-    manifest_path = job.output_manifest_path or str(Path("outputs") / job.id / "manifest.json")
+    output_root = Path(current_app.config.get("OUTPUT_FOLDER", "outputs"))
+    manifest_path = job.output_manifest_path or str(output_root / job.id / "manifest.json")
     if os.path.exists(manifest_path):
         try:
             with open(manifest_path, "r", encoding="utf-8") as f:
                 manifest_data = json.load(f)
             return jsonify({"success": True, "manifest": manifest_data})
-        except Exception as e:
-            return jsonify({"success": False, "error": f"Failed to parse manifest: {e}"}), 500
+        except Exception:
+            logger.exception("Failed to parse manifest JSON for job %s", job_id)
+            return jsonify({"success": False, "error": "Unable to read video output manifest right now."}), 500
 
     # Build fallback manifest representation from job record
     return jsonify({
@@ -732,7 +913,8 @@ def download_job_segment(job_id: str, part_index: int):
         return jsonify({"success": False, "error": "Unauthorized download access."}), 403
 
     part_filename = f"dubbed_part_{part_index:02d}.mp4"
-    part_path = Path("outputs") / job.id / part_filename
+    output_root = Path(current_app.config.get("OUTPUT_FOLDER", "outputs"))
+    part_path = output_root / job.id / part_filename
 
     # Also check if it was single segment fallback
     if not part_path.exists():
@@ -759,7 +941,8 @@ def download_complete_job_video(job_id: str):
     if not check_job_api_auth(job):
         return jsonify({"success": False, "error": "Unauthorized download access."}), 403
 
-    complete_path = Path("outputs") / job.id / "dubbed_complete.mp4"
+    output_root = Path(current_app.config.get("OUTPUT_FOLDER", "outputs"))
+    complete_path = output_root / job.id / "dubbed_complete.mp4"
     if not complete_path.exists():
         if job.output_video_path and os.path.exists(job.output_video_path):
             complete_path = Path(job.output_video_path)
@@ -772,6 +955,48 @@ def download_complete_job_video(job_id: str):
         as_attachment=True,
         download_name=f"DubSync_{target_lang_name}_{Path(job.original_filename).stem}_Complete.mp4"
     )
+
+
+@api_bp.route("/voice-engine/health", methods=["GET"])
+def voice_engine_health():
+    """Returns read-only health of active voice engine & persistent IndicF5 worker (no secrets/paths)."""
+    enabled = bool(current_app.config.get("DUBSYNC_INDICF5_ENABLED", False))
+    worker_url = current_app.config.get("INDICF5_WORKER_URL", "http://127.0.0.1:5055")
+    profile = current_app.config.get("INDICF5_QUALITY_PROFILE", "balanced")
+    payload = {
+        "success": True,
+        "indicf5_enabled": enabled,
+        "active_default_provider": "indicf5" if enabled else current_app.config.get("TTS_PROVIDER", "indic_tts"),
+        "supported_target_languages": ["hi", "kn"],
+        "quality_profile": profile,
+        "approved_profiles": ["balanced", "high", "max_quality"],
+        "worker_status": "DISABLED_BY_FLAG" if not enabled else "UNKNOWN",
+        "worker": None,
+    }
+    if enabled:
+        try:
+            from services.tts.providers.indicf5_provider import IndicF5TTSProvider
+            prov = IndicF5TTSProvider(worker_url=worker_url, quality_profile=profile)
+            h = prov.get_worker_health(timeout=2.5)
+            payload["worker_status"] = h.get("state", "UNKNOWN")
+            # Expose only safe non-secret operational fields
+            gpu = h.get("gpu") or {}
+            payload["worker"] = {
+                "state": h.get("state"),
+                "model_loaded": bool(h.get("model_loaded", False)),
+                "queue_depth": h.get("queue_depth", 0),
+                "cached_speakers_count": len(h.get("cached_speakers") or []),
+                "thermal_halted": bool(h.get("thermal_halted", False)),
+                "gpu_temp_c": gpu.get("temp_c"),
+                "torch_alloc_mb": gpu.get("torch_alloc_mb"),
+                "torch_reserved_mb": gpu.get("torch_reserved_mb"),
+                "counters": h.get("counters"),
+            }
+        except Exception as exc:
+            payload["worker_status"] = "OFFLINE"
+            payload["worker"] = {"state": "OFFLINE", "error": type(exc).__name__}
+    return jsonify(payload)
+
 
 
 

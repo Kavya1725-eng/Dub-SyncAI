@@ -42,8 +42,10 @@ class VideoSplitterService:
             segment_filename = f"segment_{i+1:02d}.mp4"
             segment_path = str(output_dir / segment_filename)
 
+            from utils.ffmpeg_utils import get_ffmpeg_executable
+            ffmpeg_exe = get_ffmpeg_executable()
             cmd = [
-                "ffmpeg",
+                ffmpeg_exe,
                 "-y",
                 "-ss", str(start_time),
                 "-i", video_path,
@@ -58,7 +60,7 @@ class VideoSplitterService:
             if res.returncode != 0:
                 # If copy fails due to keyframe alignment, re-encode segment
                 cmd_reencode = [
-                    "ffmpeg", "-y",
+                    ffmpeg_exe, "-y",
                     "-ss", str(start_time),
                     "-i", video_path,
                     "-t", str(curr_duration),

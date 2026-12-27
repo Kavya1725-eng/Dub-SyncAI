@@ -43,6 +43,7 @@ class AssemblySegment:
     storage_key: Optional[str] = None
     storage_uri: Optional[str] = None
     internal_chunk_path: Optional[str] = None
+    speaker_id: str = "SPEAKER_00"
 
     def __post_init__(self):
         if self.original_duration <= 0.0 and self.original_end > self.original_start:
@@ -78,6 +79,7 @@ class AssemblySegment:
         """
         data = {
             "segment_id": self.segment_id,
+            "speaker_id": self.speaker_id,
             "original_start": round(self.original_start, 3),
             "original_end": round(self.original_end, 3),
             "original_duration": round(self.original_duration, 3),

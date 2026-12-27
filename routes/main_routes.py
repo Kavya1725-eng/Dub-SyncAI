@@ -4,6 +4,11 @@ main_bp = Blueprint("main", __name__)
 
 
 @main_bp.route("/")
+def welcome():
+    """Renders the standalone animated 3D welcome intro page."""
+    return render_template("welcome.html")
+
+
 @main_bp.route("/home")
 def index():
     """Renders the landing home page with hero, features, and tech showcase."""

@@ -1,19 +1,93 @@
 import os
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from flask import Flask, render_template, jsonify
+try:
+    from zoneinfo import ZoneInfo
+    IST_TIMEZONE = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30), name="IST")
+from flask import Flask, render_template, jsonify, session
 from flask_login import LoginManager
 from flask_cors import CORS
 from config import get_config, BaseConfig
 from database import db, init_db
 from models.user import User
+from services.upload_service import VideoUploadService, format_size_limit
 from utils.logger import setup_logger
 from utils.file_utils import ensure_directories
+from utils.security import generate_secure_token
 
 # Initialize Login Manager
 login_manager = LoginManager()
 login_manager.login_view = "auth.login"
 login_manager.login_message = "Please log in to access this page."
 login_manager.login_message_category = "info"
+
+
+def sanitize_user_error(message) -> str:
+    """Convert raw backend error details into safe, customer-facing error copy."""
+    fallback = "Your video could not be processed. Please try again."
+    if not message:
+        return fallback
+
+    raw = str(message).strip()
+    if not raw:
+        return fallback
+
+    low = raw.lower()
+
+    # Check domain-specific messages first
+    if "no decodable speech" in low or "no audible speech" in low:
+        return "Audio stream contained no decodable speech. Please provide a clear audio video."
+    if "only english" in low:
+        return "Only English source videos are supported."
+    if ("duration" in low and ("exceed" in low or "25 minute" in low or "maximum" in low)) or "1500" in low:
+        return "The video exceeds the allowed duration."
+    if ("format" in low or "extension" in low or "content type" in low or "mime" in low) and (
+        "unsupported" in low or "invalid" in low or "not supported" in low
+    ):
+        return "The uploaded file format is not supported."
+    if "exceeds" in low and ("size" in low or "1 gb" in low or "limit" in low):
+        return "The uploaded file exceeds the maximum allowed size."
+    if "unable to import this video" in low or "failed to download" in low or "yt-dlp" in low:
+        return "Unable to import this video from the provided URL. Please check the link and try again."
+
+    # Strip internal tracebacks, file paths, and internal service/model names
+    sensitive_markers = (
+        "traceback",
+        'file "',
+        "c:\\",
+        "/users/",
+        "/home/",
+        "cuda",
+        "cudnn",
+        "faster-whisper",
+        "faster_whisper",
+        "nllb",
+        "wav2lip",
+        "edgetts",
+        "edge-tts",
+        "gtts",
+        "ffmpeg",
+        "ffprobe",
+        "runtimeerror",
+        "valueerror",
+        "oserror",
+        "sqlite3",
+        "psycopg2",
+        "postgresql",
+        "neondb",
+        "neon.tech",
+        "pgbouncer",
+        "sqlalchemy",
+        "exception",
+        "pyannote",
+        "librosa",
+    )
+    if any(marker in low for marker in sensitive_markers):
+        return fallback
+
+    return raw[:240]
 
 
 @login_manager.user_loader
@@ -56,6 +130,66 @@ def create_app(config_class=None):
     init_db(app)
     login_manager.init_app(app)
 
+    # Safe startup recovery for jobs interrupted by a prior server shutdown
+    if (
+        not app.config.get("TESTING")
+        and os.environ.get("DUBSYNC_DISABLE_STARTUP_RECOVERY", "false").lower() != "true"
+    ):
+        try:
+            from services.job_worker import job_worker
+            recovered = job_worker.recover_interrupted_jobs(app)
+            if recovered:
+                logger.warning(f"Startup recovery handled {len(recovered)} interrupted job(s).")
+            stale_parts = VideoUploadService(upload_folder=str(app.config["UPLOAD_FOLDER"])).cleanup_stale_part_files()
+            if stale_parts:
+                logger.info(f"Startup cleanup removed {stale_parts} stale .part upload file(s).")
+        except Exception as rec_err:
+            logger.exception(f"Startup job recovery failed: {rec_err}")
+
+    def get_csrf_token() -> str:
+        """Generate or retrieve session-bound CSRF token for form and XHR uploads."""
+        token = session.get("_csrf_token")
+        if not token:
+            token = generate_secure_token(32)
+            session["_csrf_token"] = token
+        return token
+
+    app.jinja_env.globals["csrf_token"] = get_csrf_token
+
+    @app.context_processor
+    def inject_upload_limits():
+        max_bytes = int(app.config.get("MAX_CONTENT_LENGTH", BaseConfig.MAX_CONTENT_LENGTH))
+        max_dur_sec = float(app.config.get("MAX_VIDEO_DURATION_SECONDS", BaseConfig.MAX_VIDEO_DURATION_SECONDS))
+        return {
+            "max_upload_bytes": max_bytes,
+            "max_upload_label": format_size_limit(max_bytes),
+            "max_duration_minutes": int(round(max_dur_sec / 60.0)),
+        }
+
+    # Register IST (Asia/Kolkata) datetime formatting filter for customer-facing templates
+    @app.template_filter("format_ist")
+    def format_ist_filter(value, fmt="%d %b %Y, %I:%M %p IST"):
+        """Convert a database UTC datetime (naive or aware) to Asia/Kolkata (IST) for display."""
+        if not value:
+            return "—"
+        dt = value
+        if isinstance(dt, str):
+            try:
+                dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+            except Exception:
+                return value
+        if not isinstance(dt, datetime):
+            return str(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ist_dt = dt.astimezone(IST_TIMEZONE)
+        return ist_dt.strftime(fmt)
+
+    @app.template_filter("safe_user_error")
+    def safe_user_error_filter(message):
+        """Render customer-safe error messages without internal tracebacks or paths."""
+        return sanitize_user_error(message)
+
     # Register Blueprints
     from routes import main_bp, auth_bp, dubbing_bp, api_bp
     app.register_blueprint(main_bp)
@@ -70,20 +204,25 @@ def create_app(config_class=None):
 
     @app.errorhandler(500)
     def internal_server_error(e):
-        app.logger.error(f"Server Error 500: {str(e)}")
+        app.logger.exception(f"Server Error 500: {str(e)}")
         return render_template("errors/500.html"), 500
 
     @app.errorhandler(413)
     def request_entity_too_large(e):
+        max_bytes = int(app.config.get("MAX_CONTENT_LENGTH", BaseConfig.MAX_CONTENT_LENGTH))
+        limit_label = format_size_limit(max_bytes)
         return jsonify({
             "success": False,
-            "error": "File size exceeds the 50MB maximum limit."
+            "error": f"File size exceeds the {limit_label} maximum limit."
         }), 413
 
-    # CLI Command to initialize DB
+    # CLI Command to initialize DB (respects SKIP_DB_INIT_DDL safety guard)
     @app.cli.command("init-db")
     def init_db_command():
-        """Initialize the database tables."""
+        """Initialize the database tables when SKIP_DB_INIT_DDL is disabled."""
+        if app.config.get("SKIP_DB_INIT_DDL", False):
+            print("SKIP_DB_INIT_DDL=true: refusing automatic db.create_all(). Use explicit SQL migrations.")
+            return
         with app.app_context():
             db.create_all()
             print("Database initialized successfully.")
@@ -91,9 +230,21 @@ def create_app(config_class=None):
     return app
 
 
-# Application entry point instance for WSGI / Gunicorn / Flask CLI
-app = create_app()
+# Do NOT auto-create the Flask app or touch the database on module import.
+# WSGI servers should invoke the factory (e.g. gunicorn "app:create_app()")
+# or opt in explicitly via DUBSYNC_AUTO_CREATE_APP=true.
+app = create_app() if os.getenv("DUBSYNC_AUTO_CREATE_APP", "false").lower() == "true" else None
 
 if __name__ == "__main__":
+    if app is None:
+        app = create_app()
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    debug_mode = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
+    use_reloader = os.environ.get("FLASK_USE_RELOADER", "false").lower() == "true"
+    app.run(
+        host="0.0.0.0",
+        port=port,
+        debug=debug_mode,
+        use_reloader=use_reloader,
+        threaded=True
+    )

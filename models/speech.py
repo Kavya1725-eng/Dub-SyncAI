@@ -62,6 +62,7 @@ class TTSSegmentResult:
     error_message: Optional[str] = None
     internal_path: Optional[str] = None
     synthesized_chunk_path: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def target_duration(self) -> float:

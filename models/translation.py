@@ -24,6 +24,7 @@ class TranslatedSegment:
     target_language: str
     words: List[Dict[str, Any]] = field(default_factory=list)
     synthesized_chunk_path: Optional[str] = None
+    speaker_id: Optional[str] = None
 
     @property
     def duration(self) -> float:
@@ -48,6 +49,8 @@ class TranslatedSegment:
             "translation": self.translation,
             "target_language": self.target_language
         }
+        if self.speaker_id:
+            data["speaker_id"] = self.speaker_id
         if include_compat:
             data["text"] = self.english
             data["translated_text"] = self.translation

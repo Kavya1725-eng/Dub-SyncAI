@@ -33,6 +33,12 @@ class DatasetEntry:
     preprocessing_requirements: str
     train_val_test_split: str
     citation: str
+    speaker_coverage: str = "Not specified"
+    speaker_labels_available: bool = False
+    attribution_requirements: str = "Standard dataset citation"
+    redistribution_restrictions: str = "Verify upstream license terms"
+    suitability: str = "evaluation"
+    storage_and_gpu_requirements: str = "CPU / Minimal storage"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -50,7 +56,13 @@ class DatasetEntry:
             "required_storage_mb": self.required_storage_mb,
             "preprocessing_requirements": self.preprocessing_requirements,
             "train_val_test_split": self.train_val_test_split,
-            "citation": self.citation
+            "citation": self.citation,
+            "speaker_coverage": self.speaker_coverage,
+            "speaker_labels_available": self.speaker_labels_available,
+            "attribution_requirements": self.attribution_requirements,
+            "redistribution_restrictions": self.redistribution_restrictions,
+            "suitability": self.suitability,
+            "storage_and_gpu_requirements": self.storage_and_gpu_requirements,
         }
 
 
@@ -93,7 +105,13 @@ class DatasetRegistry:
                     required_storage_mb=float(item.get("required_storage_mb", 0.0)),
                     preprocessing_requirements=item.get("preprocessing_requirements", ""),
                     train_val_test_split=item.get("train_val_test_split", ""),
-                    citation=item.get("citation", "")
+                    citation=item.get("citation", ""),
+                    speaker_coverage=item.get("speaker_coverage", "Not specified"),
+                    speaker_labels_available=bool(item.get("speaker_labels_available", False)),
+                    attribution_requirements=item.get("attribution_requirements", item.get("citation", "Standard attribution")),
+                    redistribution_restrictions=item.get("redistribution_restrictions", "Preserve attribution notice"),
+                    suitability=item.get("suitability", "evaluation"),
+                    storage_and_gpu_requirements=item.get("storage_and_gpu_requirements", "CPU / Evaluation subset"),
                 )
                 self._entries[entry.dataset_id] = entry
 

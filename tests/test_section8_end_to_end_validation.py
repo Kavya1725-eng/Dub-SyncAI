@@ -40,7 +40,9 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from app import app, db
+from app import create_app, db
+from config import TestingConfig
+app = create_app(TestingConfig)
 from models.job import DubbingJob, JobStepLog
 from services.dubbing_pipeline import (
     DubbingPipelineService,

@@ -270,7 +270,7 @@ class UIPagesTestCase(unittest.TestCase):
         self.assertIn("Hindi", content)
         self.assertIn("Kannada", content)
         self.assertIn("START DUBBING", content)
-        self.assertIn("50MB", content)
+        self.assertIn("1 GB", content)
 
     def test_new_alias_route_loads(self):
         """Verify /new alias route loads upload page."""

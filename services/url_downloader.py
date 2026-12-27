@@ -46,6 +46,14 @@ class URLDownloaderService:
                 "merge_output_format": "mp4",
                 "socket_timeout": 30
             }
+            try:
+                from utils.ffmpeg_utils import get_ffmpeg_executable
+                ff_exe = get_ffmpeg_executable()
+                if ff_exe:
+                    ydl_opts["ffmpeg_location"] = ff_exe
+            except Exception:
+                ydl_opts["format"] = "best[ext=mp4]/best"
+                ydl_opts.pop("merge_output_format", None)
 
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)

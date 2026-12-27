@@ -48,7 +48,9 @@ from services.custom_dictionary_service import CustomDictionaryService
 from services.model_license_registry import model_license_registry
 from models.transcript import TranscriptSegment
 from models.translation import TranslatedSegment, TranslationResult
-from app import app, db
+from app import create_app, db
+from config import TestingConfig
+app = create_app(TestingConfig)
 
 
 @pytest.fixture(scope="module")

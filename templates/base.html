@@ -1,291 +1,291 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>
-      {% block title %}DubSync AI - Enterprise Video Dubbing & Lip Synchronization{% endblock %}
+      {% block title %}DubSync AI — English to Hindi &amp; Kannada Video Dubbing{% endblock %}
     </title>
 
-    <!-- SEO Meta Tags -->
+    <!-- Early Light-First Theme Initialization (Prevents Theme Flash) -->
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("dubsync-theme");
+          var isDark = saved === "dark";
+          document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+          document.documentElement.classList.toggle("dark-theme", isDark);
+          document.documentElement.classList.toggle("light-theme", !isDark);
+        } catch (e) {}
+      })();
+    </script>
+
+    <!-- Commercial Meta Tags -->
     <meta
       name="description"
-      content="DubSync AI is a next-generation AI video dubbing platform that translates English videos to Hindi and Kannada with accurate lip synchronization and natural pause alignment."
-    />
-    <meta
-      name="keywords"
-      content="AI Video Dubbing, Lip Sync, Voice Synthesis, Hindi Dubbing, Kannada Dubbing, Automated Translation, Video Localization, AI Studio"
+      content="Convert spoken English videos into natural, synchronized Hindi and Kannada videos with DubSync AI."
     />
     <meta name="author" content="DubSync AI" />
 
-    <!-- Google Fonts: Outfit -->
+    <!-- Fonts: Plus Jakarta Sans & Inter -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
 
-    <!-- Bootstrap 5 CSS -->
+    <!-- Bootstrap 5.3 CSS & Icons -->
     <link
       href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css"
       rel="stylesheet"
     />
-
-    <!-- Bootstrap Icons -->
     <link
       rel="stylesheet"
       href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css"
     />
 
-    <!-- Custom Style Sheet -->
+    <!-- DubSync AI Commercial Stylesheet -->
     <link
       href="{{ url_for('static', filename='css/style.css') }}"
       rel="stylesheet"
     />
 
-    <!-- Favicon -->
+    <!-- Icons -->
     <link
       rel="icon"
+      type="image/svg+xml"
+      href="{{ url_for('static', filename='images/logo.svg') }}"
+    />
+    <link
+      rel="alternate icon"
       type="image/png"
+      href="{{ url_for('static', filename='images/logo.png') }}"
+    />
+    <link
+      rel="apple-touch-icon"
       href="{{ url_for('static', filename='images/logo.png') }}"
     />
   </head>
   <body>
-    <!-- Welcome Intro Splash Screen (Opens on First Visit / Page Load) -->
-    <div id="welcomeSplash" class="welcome-splash-overlay">
-      <div class="welcome-splash-content text-center">
-        <div class="welcome-logo-wrapper mb-4">
-          <div class="welcome-glow-ring"></div>
-          <img src="{{ url_for('static', filename='images/logo.png') }}" alt="DubSync AI Logo" class="welcome-logo-img">
-        </div>
-        <h1 class="welcome-title fw-extrabold display-4 mb-2">
-          DubSync <span class="text-gradient-primary">AI</span>
-        </h1>
-        <p class="welcome-subtitle text-muted-custom fs-5 mb-4">
-          Autonomous Video Localization & Neural Lip Synchronization
-        </p>
-        <div class="welcome-loader-wrapper mb-4">
-          <div class="welcome-loader-bar">
-            <div class="welcome-loader-fill"></div>
-          </div>
-          <span class="welcome-loading-text small text-white-50 mt-2 d-block">Initializing Neural Studio...</span>
-        </div>
-        <button id="skipWelcomeBtn" class="btn btn-primary-custom px-4 py-2 rounded-pill fw-semibold">
-          Enter Studio <i class="bi bi-arrow-right ms-1"></i>
-        </button>
-      </div>
-    </div>
+    <script>
+      (function () {
+        var isDark = document.documentElement.getAttribute("data-theme") === "dark";
+        document.body.classList.toggle("dark-theme", isDark);
+        document.body.classList.toggle("light-theme", !isDark);
+      })();
+    </script>
 
-    <!-- Background Radial Glow Elements -->
-    <div class="glow-container">
-      <div class="glow-circle glow-1"></div>
-      <div class="glow-circle glow-2"></div>
-      <div class="glow-circle glow-3"></div>
-    </div>
+    <!-- Sticky Commercial Navigation Bar -->
+    <header class="sticky-top">
+      <nav class="navbar navbar-expand-lg navbar-custom ds-navbar" aria-label="Primary navigation">
+        <div class="container">
+          <a class="navbar-brand d-flex align-items-center gap-2" href="{{ url_for('main.index') }}">
+            <span class="logo-icon-wrapper">
+              <img
+                src="{{ url_for('static', filename='images/logo.svg') }}"
+                alt="DubSync AI Logo"
+                class="logo-img"
+                width="34"
+                height="34"
+              />
+            </span>
+            <span class="logo-text">DubSync <span class="brand-accent-text">AI</span></span>
+          </a>
 
-    <!-- Sticky Navigation Bar -->
-    <nav class="navbar navbar-expand-lg navbar-custom sticky-top">
-        <div class="container-fluid px-3 px-md-4">
-            <a class="navbar-brand d-flex align-items-center" href="{{ url_for('main.index') }}">
-                <div class="logo-icon-wrapper me-2">
-                    <img src="{{ url_for('static', filename='images/logo.png') }}" alt="DubSync AI Logo" class="logo-img">
-                </div>
-                <span class="fw-bold tracking-tight logo-text">DubSync-AI</span>
-            </a>
-            
-            <button class="navbar-toggler border-0 text-white" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation">
-                <i class="bi bi-list fs-2"></i>
+          <!-- Mobile Controls -->
+          <div class="d-flex align-items-center gap-2 d-lg-none">
+            <button
+              type="button"
+              class="theme-toggle-btn theme-toggle-trigger"
+              aria-label="Switch to dark theme"
+              aria-pressed="false"
+              title="Toggle Light / Dark Theme"
+            >
+              <i class="bi bi-moon-stars theme-icon-el" aria-hidden="true"></i>
             </button>
-            
-            <div class="collapse navbar-collapse justify-content-center" id="navbarNav">
-                <ul class="navbar-nav gap-2 gap-lg-3 my-3 my-lg-0">
-                    <li class="nav-item">
-                        <a class="nav-link" href="{{ url_for('main.index') }}">Home</a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link" href="{{ url_for('dubbing.upload_page') }}">New Dubbing</a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link" href="{{ url_for('dubbing.dictionary_page') }}"><i class="bi bi-journal-text me-1"></i> Dictionary</a>
-                    </li>
-                    {% if current_user.is_authenticated %}
-                    <li class="nav-item">
-                        <a class="nav-link" href="{{ url_for('auth.dashboard') }}">Dashboard</a>
-                    </li>
-                    {% endif %}
-                    <li class="nav-item">
-                        <a class="nav-link" href="{{ url_for('dubbing.history_page') }}">History</a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link" href="{{ url_for('main.about') }}">About</a>
-                    </li>
-                </ul>
-            </div>
+            <button
+              class="navbar-toggler"
+              type="button"
+              data-bs-toggle="collapse"
+              data-bs-target="#navbarNav"
+              aria-controls="navbarNav"
+              aria-expanded="false"
+              aria-label="Toggle navigation menu"
+            >
+              <i class="bi bi-list fs-4" aria-hidden="true"></i>
+            </button>
+          </div>
 
-            <div class="d-flex align-items-center gap-2 gap-lg-3">
-                <button id="theme-toggle" class="theme-toggle-btn" aria-label="Toggle Theme">
-                    <i class="bi bi-sun-fill" id="theme-icon"></i>
-                </button>
-                
-                {% if current_user.is_authenticated %}
-                  <a href="{{ url_for('auth.account') }}" class="nav-link text-white fw-semibold small d-none d-sm-inline" title="Account Settings">
-                    <i class="bi bi-person-circle me-1 text-info"></i> {{ current_user.username }}
-                  </a>
-                  <a href="{{ url_for('auth.logout') }}" class="btn btn-outline-danger btn-sm rounded-pill px-3">Logout</a>
-                {% else %}
-                  <a href="{{ url_for('auth.login') }}" class="nav-link login-link d-none d-sm-inline">Login</a>
-                  <a href="{{ url_for('auth.register') }}" class="btn btn-outline-light btn-sm rounded-pill px-3 d-none d-md-inline">Register</a>
-                {% endif %}
-                
-                <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-start-dubbing btn-sm px-3">
-                    <i class="bi bi-mic me-1"></i> Start Dubbing
+          <div class="collapse navbar-collapse" id="navbarNav">
+            <ul class="navbar-nav mx-lg-auto gap-1 gap-lg-1 my-3 my-lg-0">
+              <li class="nav-item">
+                <a class="nav-link" data-nav-key="home" href="{{ url_for('main.index') }}">Home</a>
+              </li>
+              <li class="nav-item">
+                <a class="nav-link" href="{{ url_for('main.index') }}#features">Features</a>
+              </li>
+              <li class="nav-item">
+                <a class="nav-link" href="{{ url_for('main.index') }}#how-it-works">How It Works</a>
+              </li>
+              <li class="nav-item">
+                <a class="nav-link" href="{{ url_for('main.index') }}#languages">Supported Languages</a>
+              </li>
+              {% if current_user.is_authenticated %}
+              <li class="nav-item">
+                <a class="nav-link" data-nav-key="dashboard" href="{{ url_for('auth.dashboard') }}">Dashboard</a>
+              </li>
+              <li class="nav-item">
+                <a class="nav-link" data-nav-key="history" href="{{ url_for('dubbing.history_page') }}">History</a>
+              </li>
+              {% endif %}
+            </ul>
+
+            <div class="navbar-actions d-flex flex-column flex-lg-row align-items-stretch align-items-lg-center gap-2">
+              <button
+                type="button"
+                id="theme-toggle"
+                class="theme-toggle-btn theme-toggle-trigger d-none d-lg-inline-flex"
+                aria-label="Switch to dark theme"
+                aria-pressed="false"
+                title="Toggle Light / Dark Theme"
+              >
+                <i class="bi bi-moon-stars theme-icon-el" id="theme-icon" aria-hidden="true"></i>
+              </button>
+
+              {% if current_user.is_authenticated %}
+                <a
+                  href="{{ url_for('auth.account') }}"
+                  class="nav-link nav-user-pill d-inline-flex align-items-center justify-content-center justify-content-lg-start gap-2"
+                  title="Account Profile"
+                >
+                  <i class="bi bi-person-circle brand-accent-text" aria-hidden="true"></i>
+                  <span>{{ current_user.username }}</span>
                 </a>
+                <a href="{{ url_for('auth.logout') }}" class="btn btn-secondary-custom btn-sm">Logout</a>
+                <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom btn-sm">
+                  <i class="bi bi-plus-circle me-1" aria-hidden="true"></i>New Dubbing
+                </a>
+              {% else %}
+                <a href="{{ url_for('auth.login') }}" data-nav-key="login" class="nav-link fw-semibold text-center px-lg-3">Login</a>
+                <a href="{{ url_for('auth.register') }}" class="btn btn-secondary-custom btn-sm">Get Started</a>
+                <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom btn-sm">
+                  <i class="bi bi-play-circle-fill" aria-hidden="true"></i>
+                  <span>Start Dubbing</span>
+                </a>
+              {% endif %}
             </div>
+          </div>
         </div>
-    </nav>
+      </nav>
+    </header>
 
-    <!-- Flash Messages -->
-    <div class="container mt-3">
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
+    <!-- Flash Notifications -->
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="container mt-3">
           {% for category, message in messages %}
-            <div class="alert alert-{{ category if category != 'error' else 'danger' }} alert-dismissible fade show glass-card text-white border-0 shadow-sm" role="alert">
-              <i class="bi bi-info-circle-fill me-2"></i> {{ message }}
-              <button type="button" class="btn-close btn-close-white" data-bs-dismiss="alert" aria-label="Close"></button>
+            <div
+              class="alert alert-{{ category if category != 'error' else 'danger' }} alert-dismissible fade show alert-dubsync shadow-sm mb-2"
+              role="alert"
+            >
+              <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-info-circle-fill" aria-hidden="true"></i>
+                <span>{{ message }}</span>
+              </div>
+              <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close notification"></button>
             </div>
           {% endfor %}
-        {% endif %}
-      {% endwith %}
-    </div>
+        </div>
+      {% endif %}
+    {% endwith %}
 
-    <!-- Main Page Content Block -->
-    <main>{% block content %}{% endblock %}</main>
+    <!-- Main View Content -->
+    <main id="main-content">{% block content %}{% endblock %}</main>
 
-    <!-- Professional Commercial Glassmorphic Footer -->
+    <!-- Commercial Footer -->
     <footer class="footer-custom mt-5">
       <div class="container">
-        <div class="row g-4 g-lg-5">
-          <!-- Col 1: Brand Intro -->
+        <div class="row g-4">
           <div class="col-lg-4 col-md-6">
-            <div class="footer-logo mb-3">
+            <a href="{{ url_for('main.index') }}" class="d-inline-flex align-items-center gap-2 text-decoration-none mb-3">
               <img
-                src="{{ url_for('static', filename='images/logo.png') }}"
+                src="{{ url_for('static', filename='images/logo.svg') }}"
                 alt="DubSync AI Logo"
+                width="28"
+                height="28"
               />
-              <span
-                >DubSync <span style="color: var(--primary)">AI</span></span
-              >
-            </div>
-            <p class="mb-3 text-muted-custom small">
-              Next-generation autonomous video dubbing and voice localization platform. Translate English multimedia content into Hindi and Kannada with high-precision lip synchronization and pause alignment.
+              <span class="logo-text">DubSync <span class="brand-accent-text">AI</span></span>
+            </a>
+            <p class="small text-muted-custom mb-3">
+              Automated video dubbing platform converting English speech into natural Hindi and Kannada with pause-aware timing and synchronized video output.
             </p>
-            <div class="social-links">
-              <a href="https://github.com" target="_blank" class="social-icon-btn" aria-label="GitHub Repository">
-                <i class="bi bi-github"></i>
-              </a>
-              <a href="mailto:contact@dubsync.ai" class="social-icon-btn" aria-label="Contact Support">
-                <i class="bi bi-envelope"></i>
-              </a>
-              <a href="{{ url_for('main.about') }}" class="social-icon-btn" aria-label="Documentation">
-                <i class="bi bi-book"></i>
-              </a>
+            <div class="d-flex flex-wrap gap-2">
+              <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom btn-sm">Start Dubbing</a>
+              <a href="{{ url_for('main.about') }}" class="btn btn-secondary-custom btn-sm">About Platform</a>
             </div>
           </div>
 
-          <!-- Col 2: Navigation -->
-          <div class="col-lg-2 col-6">
-            <h6 class="text-white mb-3 fw-bold">Platform</h6>
-            <ul class="footer-links-list list-unstyled small">
+          <div class="col-6 col-lg-2">
+            <h6 class="footer-heading mb-3">Product</h6>
+            <ul class="footer-links-list list-unstyled small mb-0">
               <li class="mb-2"><a href="{{ url_for('main.index') }}">Home</a></li>
-              <li class="mb-2"><a href="{{ url_for('dubbing.upload_page') }}">SyncStudio</a></li>
-              <li class="mb-2"><a href="{{ url_for('dubbing.history_page') }}">History</a></li>
-              <li class="mb-2"><a href="{{ url_for('main.about') }}">About Platform</a></li>
+              <li class="mb-2"><a href="{{ url_for('main.index') }}#features">Features</a></li>
+              <li class="mb-2"><a href="{{ url_for('main.index') }}#how-it-works">How It Works</a></li>
+              <li class="mb-2"><a href="{{ url_for('main.index') }}#languages">Supported Languages</a></li>
             </ul>
           </div>
 
-          <!-- Col 3: Core Technology Pipeline -->
-          <div class="col-lg-3 col-6">
-            <h6 class="text-white mb-3 fw-bold">Technology Stack</h6>
-            <ul class="footer-links-list list-unstyled small text-white-50">
-              <li class="mb-2"><i class="bi bi-cpu me-2 text-info"></i>Faster-Whisper ASR</li>
-              <li class="mb-2"><i class="bi bi-translate me-2 text-primary"></i>NLLB-200 Translator</li>
-              <li class="mb-2"><i class="bi bi-soundwave me-2 text-warning"></i>WebRTC VAD & gTTS</li>
-              <li class="mb-2"><i class="bi bi-person-video me-2 text-success"></i>Wav2Lip Lip-Sync</li>
+          <div class="col-6 col-lg-3">
+            <h6 class="footer-heading mb-3">Workspace</h6>
+            <ul class="footer-links-list list-unstyled small mb-0">
+              <li class="mb-2"><a href="{{ url_for('dubbing.upload_page') }}">New Dubbing Studio</a></li>
+              {% if current_user.is_authenticated %}
+              <li class="mb-2"><a href="{{ url_for('auth.dashboard') }}">Dashboard</a></li>
+              <li class="mb-2"><a href="{{ url_for('dubbing.history_page') }}">Processing History</a></li>
+              <li class="mb-2"><a href="{{ url_for('auth.account') }}">Account Profile</a></li>
+              {% else %}
+              <li class="mb-2"><a href="{{ url_for('auth.login') }}">Login</a></li>
+              <li class="mb-2"><a href="{{ url_for('auth.register') }}">Create Account</a></li>
+              {% endif %}
+              <li class="mb-2"><a href="{{ url_for('main.articles') }}">Product Guides</a></li>
             </ul>
           </div>
 
-          <!-- Col 4: Platform Cloud Status -->
           <div class="col-lg-3 col-md-6">
-            <h6 class="text-white mb-3 fw-bold">System Status</h6>
-            <div class="glass-card p-3 mb-0" style="background: rgba(255, 255, 255, 0.02)">
-              <div class="d-flex align-items-center justify-content-between mb-2 small">
-                <span>Inference Cluster</span>
-                <span class="badge bg-success">Operational</span>
+            <h6 class="footer-heading mb-3">Format &amp; Language Support</h6>
+            <div class="surface-card p-3 rounded-3">
+              <div class="d-flex justify-content-between small mb-2">
+                <span class="text-muted-custom">Input Speech</span>
+                <span class="fw-semibold">English</span>
               </div>
-              <div class="d-flex align-items-center justify-content-between mb-2 small">
-                <span>Universal English ASR</span>
-                <span class="text-gradient-secondary fw-semibold">Active</span>
+              <div class="d-flex justify-content-between small mb-2">
+                <span class="text-muted-custom">Dubbed Audio</span>
+                <span class="brand-accent-text fw-semibold">Hindi &amp; Kannada</span>
               </div>
-              <div class="d-flex align-items-center justify-content-between small">
-                <span>Target Languages</span>
-                <span class="text-gradient-primary fw-semibold">Hindi & Kannada</span>
+              <div class="d-flex justify-content-between small mb-2">
+                <span class="text-muted-custom">Max Upload</span>
+                <span class="fw-semibold">{{ max_upload_label|default('1 GB') }}</span>
+              </div>
+              <div class="d-flex justify-content-between small">
+                <span class="text-muted-custom">Max Duration</span>
+                <span class="fw-semibold">{{ max_duration_minutes|default(25) }} minutes</span>
               </div>
             </div>
           </div>
         </div>
 
-        <hr class="my-4 my-md-5" style="border-color: var(--border-color)" />
+        <hr class="my-4 footer-divider" />
 
-        <div class="row align-items-center">
-          <div class="col-md-6 text-center text-md-start">
-            <p class="mb-0 small text-white-50">&copy; 2026 DubSync AI. All rights reserved. Enterprise Audio-Visual Synchronization.</p>
-          </div>
-          <div class="col-md-6 text-center text-md-end mt-2 mt-md-0">
-            <p class="mb-0 small text-white-50">
-              Powered by PyTorch, Faster-Whisper, and Neural Lip-Sync Architecture
-            </p>
-          </div>
+        <div class="d-flex flex-column flex-sm-row align-items-center justify-content-between gap-2 small text-muted-custom">
+          <span>&copy; 2026 DubSync AI. Automated English-to-Hindi &amp; Kannada Video Dubbing.</span>
+          <span>Your Videos. Your Language. Your Voice.</span>
         </div>
       </div>
     </footer>
 
-    <!-- Bootstrap 5 JavaScript Bundle with Popper -->
+    <!-- Bootstrap 5 JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-
-    <!-- Theme Toggle Script -->
-    <script>
-      (function () {
-        if (localStorage.getItem('dubsync-theme') === 'light') {
-          document.body.classList.add('light-theme');
-        }
-      })();
-
-      document.addEventListener('DOMContentLoaded', function () {
-        var btn = document.getElementById('theme-toggle');
-        var icon = document.getElementById('theme-icon');
-        
-        if (document.body.classList.contains('light-theme') && icon) {
-          icon.classList.remove('bi-sun-fill');
-          icon.classList.add('bi-moon-fill');
-        }
-
-        if (btn) {
-          btn.addEventListener('click', function () {
-            var isLight = document.body.classList.toggle('light-theme');
-            if (isLight) {
-              if (icon) { icon.className = 'bi bi-moon-fill'; }
-              localStorage.setItem('dubsync-theme', 'light');
-            } else {
-              if (icon) { icon.className = 'bi bi-sun-fill'; }
-              localStorage.setItem('dubsync-theme', 'dark');
-            }
-          });
-        }
-      });
-    </script>
-
-    <!-- Custom Application Javascript -->
     <script src="{{ url_for('static', filename='js/main.js') }}"></script>
   </body>
 </html>

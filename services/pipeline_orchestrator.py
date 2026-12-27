@@ -159,12 +159,22 @@ class PipelineOrchestrator:
                 session_id=job_id
             )
 
+            failed_tts = []
             for seg, tts_seg in zip(translated_segments, tts_batch.segments):
-                seg["synthesized_chunk_path"] = tts_seg.internal_path or tts_seg.synthesized_chunk_path
+                seg_txt = str(seg.get("translated_text") or seg.get("translation") or "").strip()
+                cpath = tts_seg.internal_path or tts_seg.synthesized_chunk_path
+                if seg_txt and (str(getattr(tts_seg, "status", "completed")).lower() == "failed" or not cpath or not os.path.exists(cpath)):
+                    failed_tts.append(f"seg {tts_seg.segment_id}: {getattr(tts_seg, 'error_message', 'TTS failed')}")
+                seg["synthesized_chunk_path"] = cpath
                 seg["audio_id"] = tts_seg.audio_id
                 seg["storage_key"] = tts_seg.storage_key
                 seg["storage_uri"] = f"private://audio/{job_id}/seg_{tts_seg.segment_id:04d}.wav"
                 seg["synthesized_duration"] = tts_seg.duration
+
+            if failed_tts:
+                err_msg = "Text-to-Speech stage failed: " + "; ".join(failed_tts)
+                self._log_step(job_id, "Text-to-Speech", "failed", err_msg)
+                raise RuntimeError(err_msg)
 
             self._log_step(
                 job_id,

@@ -61,9 +61,11 @@ class CommercialAudioSyncCompositor(BaseLipSyncProvider):
             progress_callback(10.0, "Preparing commercial audio-synchronized video canvas...")
 
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        from utils.ffmpeg_utils import get_ffmpeg_executable
+        ffmpeg_exe = get_ffmpeg_executable()
 
         cmd = [
-            "ffmpeg", "-y",
+            ffmpeg_exe, "-y",
             "-i", str(video_path),
             "-i", str(audio_path),
             "-map", "0:v:0",

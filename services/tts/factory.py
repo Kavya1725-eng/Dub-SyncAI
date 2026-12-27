@@ -14,6 +14,7 @@ from services.tts.providers.azure_provider import AzureTTSProvider
 from services.tts.providers.elevenlabs_provider import ElevenLabsTTSProvider
 from services.tts.providers.indicf5_provider import IndicF5TTSProvider
 from services.tts.providers.google_cloud_provider import GoogleCloudTTSProvider
+from services.tts.providers.edge_provider import EdgeTTSProvider
 from services.tts.indic_tts_service import IndicTTSService
 from services.tts.xtts_service import XTTSService
 from utils.logger import logger
@@ -29,6 +30,8 @@ class TTSProviderFactory:
         "gtts": GTTSProvider,
         "mock": MockTTSProvider,
         "azure": AzureTTSProvider,
+        "edge": EdgeTTSProvider,
+        "edge_tts": EdgeTTSProvider,
         "elevenlabs": ElevenLabsTTSProvider,
         "google": GoogleCloudTTSProvider,
         "indic_tts": IndicTTSService,

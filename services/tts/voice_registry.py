@@ -73,8 +73,18 @@ class VoiceRegistry:
                     gender="male",
                     provider="indic_tts",
                     pitch_offset=-0.75,
-                    speed_factor=0.98,
+                    speed_factor=0.96,
                     description="Deep warm Hindi male conversational voice"
+                ),
+                VoiceProfile(
+                    voice_id="hi_male_03",
+                    name="Rohan (Hindi Male 3)",
+                    language="hi",
+                    gender="male",
+                    provider="indic_tts",
+                    pitch_offset=0.55,
+                    speed_factor=1.04,
+                    description="Brisk articulate Hindi male voice"
                 )
             ],
             "female": [
@@ -95,8 +105,18 @@ class VoiceRegistry:
                     gender="female",
                     provider="indic_tts",
                     pitch_offset=0.75,
-                    speed_factor=1.01,
+                    speed_factor=1.02,
                     description="Gentle melodic Hindi female voice"
+                ),
+                VoiceProfile(
+                    voice_id="hi_female_03",
+                    name="Meera (Hindi Female 3)",
+                    language="hi",
+                    gender="female",
+                    provider="indic_tts",
+                    pitch_offset=-0.55,
+                    speed_factor=0.97,
+                    description="Warm grounded Hindi female voice"
                 )
             ]
         },
@@ -119,8 +139,18 @@ class VoiceRegistry:
                     gender="male",
                     provider="indic_tts",
                     pitch_offset=-0.75,
-                    speed_factor=0.98,
+                    speed_factor=0.96,
                     description="Resonant Kannada male conversational voice"
+                ),
+                VoiceProfile(
+                    voice_id="kn_male_03",
+                    name="Karthik (Kannada Male 3)",
+                    language="kn",
+                    gender="male",
+                    provider="indic_tts",
+                    pitch_offset=0.55,
+                    speed_factor=1.04,
+                    description="Crisp upbeat Kannada male voice"
                 )
             ],
             "female": [
@@ -141,8 +171,18 @@ class VoiceRegistry:
                     gender="female",
                     provider="indic_tts",
                     pitch_offset=0.65,
-                    speed_factor=1.01,
+                    speed_factor=1.02,
                     description="Soft expressive Kannada female voice"
+                ),
+                VoiceProfile(
+                    voice_id="kn_female_03",
+                    name="Nandini (Kannada Female 3)",
+                    language="kn",
+                    gender="female",
+                    provider="indic_tts",
+                    pitch_offset=-0.55,
+                    speed_factor=0.97,
+                    description="Calm composed Kannada female voice"
                 )
             ]
         }

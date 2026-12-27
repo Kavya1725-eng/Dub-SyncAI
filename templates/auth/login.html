@@ -1,77 +1,106 @@
 {% extends "base.html" %}
 
-{% block title %}Log In - DubSync AI{% endblock %}
+{% block title %}Login — DubSync AI{% endblock %}
 
 {% block content %}
-<div class="login-container d-flex align-items-center justify-content-center py-5" style="min-height: 75vh;">
-    <div class="login-card glass-card text-center p-4 p-md-5" style="max-width: 450px; width: 100%;">
-        <div class="mb-4">
-            <span class="badge bg-primary bg-opacity-10 border border-primary border-opacity-20 text-gradient-primary px-3 py-2 rounded-pill">
-                <i class="bi bi-shield-lock me-1"></i> Secure Authentication
-            </span>
-        </div>
-        
-        <h2 class="mb-2 fw-bold text-white">Welcome Back</h2>
-        <p class="text-muted-custom mb-4 small">Sign in to access your translation jobs, studio presets, and history.</p>
-
-        <form method="POST" action="{{ url_for('auth.login') }}">
-            <div class="mb-3 text-start">
-                <label class="form-label text-white-50 small">Email or Username</label>
-                <div class="input-group">
-                    <span class="input-group-text bg-transparent border-end-0 text-white-50" style="border-color: var(--border-color);">
-                        <i class="bi bi-person"></i>
-                    </span>
-                    <input type="text" name="email" class="form-control login-input border-start-0 ps-0" placeholder="Enter email or username" required autofocus>
-                </div>
-            </div>
-
-            <div class="mb-4 text-start">
-                <label class="form-label text-white-50 small">Password</label>
-                <div class="input-group">
-                    <span class="input-group-text bg-transparent border-end-0 text-white-50" style="border-color: var(--border-color);">
-                        <i class="bi bi-key"></i>
-                    </span>
-                    <input type="password" name="password" class="form-control login-input border-start-0 ps-0" placeholder="••••••••" required>
-                </div>
-            </div>
-
-            <div class="d-flex justify-content-between align-items-center mb-4">
-                <div class="form-check text-start">
-                    <input class="form-check-input" type="checkbox" name="remember" id="rememberCheck">
-                    <label class="form-check-label text-muted-custom small" for="rememberCheck">
-                        Remember me
-                    </label>
-                </div>
-            </div>
-
-            <button type="submit" class="btn btn-primary-custom w-100 py-2 fw-bold">Sign In</button>
-        </form>
-
-        <div class="mt-4 pt-3 border-top" style="border-color: var(--border-color) !important;">
-            <p class="text-muted-custom small mb-0">
-                Don't have an account? 
-                <a href="{{ url_for('auth.register') }}" class="text-gradient-secondary fw-semibold text-decoration-none">Create Account</a>
-            </p>
-        </div>
+<div class="container py-5 d-flex align-items-center justify-content-center" style="min-height: 76vh;">
+  <div class="glass-card p-4 p-sm-5 w-100" style="max-width: 440px;">
+    <div class="text-center mb-4">
+      <a href="{{ url_for('main.index') }}" class="d-inline-flex align-items-center gap-2 text-decoration-none mb-3">
+        <span class="logo-icon-wrapper">
+          <img
+            src="{{ url_for('static', filename='images/logo.svg') }}"
+            alt="DubSync AI Logo"
+            class="logo-img"
+            width="34"
+            height="34"
+          />
+        </span>
+        <span class="logo-text">DubSync <span class="brand-accent-text">AI</span></span>
+      </a>
+      <h1 class="h3 fw-bold mb-1">Welcome Back</h1>
+      <p class="text-muted-custom small mb-0">
+        Sign in to access your dubbing studio, monitor jobs, and download completed videos.
+      </p>
     </div>
-</div>
 
-<style>
-    .login-input {
-        background-color: transparent;
-        border: 1px solid var(--border-color);
-        color: var(--text-white);
-        border-radius: 0 12px 12px 0;
-        padding: 12px;
-    }
-    .input-group-text {
-        border-radius: 12px 0 0 12px;
-    }
-    .login-input:focus {
-        background-color: rgba(255, 255, 255, 0.02);
-        border-color: var(--primary);
-        box-shadow: none;
-        color: var(--text-white);
-    }
-</style>
+    <form
+      method="POST"
+      action="{{ url_for('auth.login') }}"
+      data-loading-form="true"
+      data-loading-text="Signing in..."
+    >
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+
+      <div class="mb-3">
+        <label for="loginEmailInput" class="form-label small">Email or Username</label>
+        <div class="input-group">
+          <span class="input-group-text">
+            <i class="bi bi-person" aria-hidden="true"></i>
+          </span>
+          <input
+            type="text"
+            id="loginEmailInput"
+            name="email"
+            class="form-control login-input"
+            placeholder="Enter your email or username"
+            required
+            autofocus
+            autocomplete="username"
+          />
+        </div>
+      </div>
+
+      <div class="mb-3">
+        <label for="loginPasswordInput" class="form-label small">Password</label>
+        <div class="input-group">
+          <span class="input-group-text">
+            <i class="bi bi-lock" aria-hidden="true"></i>
+          </span>
+          <input
+            type="password"
+            id="loginPasswordInput"
+            name="password"
+            class="form-control login-input"
+            placeholder="Enter your password"
+            required
+            autocomplete="current-password"
+          />
+          <button
+            type="button"
+            class="btn password-toggle-btn"
+            data-target="#loginPasswordInput"
+            aria-label="Show password"
+            aria-pressed="false"
+            title="Show or hide password"
+          >
+            <i class="bi bi-eye" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="d-flex justify-content-between align-items-center mb-4">
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" name="remember" id="rememberCheck" />
+          <label class="form-check-label text-muted-custom small" for="rememberCheck">
+            Keep me signed in
+          </label>
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-primary-custom w-100 py-2 touch-target-btn">
+        Sign In
+      </button>
+    </form>
+
+    <div class="mt-4 pt-3 border-top text-center" style="border-color: var(--border-color) !important;">
+      <p class="text-muted-custom small mb-0">
+        New to DubSync AI?
+        <a href="{{ url_for('auth.register') }}" class="brand-accent-text fw-semibold ms-1">
+          Create Account
+        </a>
+      </p>
+    </div>
+  </div>
+</div>
 {% endblock %}

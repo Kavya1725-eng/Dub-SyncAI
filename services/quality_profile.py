@@ -129,7 +129,7 @@ class QualityProfileManager:
         if target_name == QualityProfileName.FAST.value:
             fast_height = int(os.getenv("FAST_VIDEO_HEIGHT", getattr(BaseConfig, "FAST_VIDEO_HEIGHT", 360)))
             fast_fps = float(os.getenv("FAST_VIDEO_FPS", getattr(BaseConfig, "FAST_VIDEO_FPS", 15.0)))
-            fast_batch = int(os.getenv("FAST_WAV2LIP_BATCH_SIZE", getattr(BaseConfig, "FAST_WAV2LIP_BATCH_SIZE", 8)))
+            fast_batch = int(os.getenv("FAST_WAV2LIP_BATCH_SIZE", getattr(BaseConfig, "FAST_WAV2LIP_BATCH_SIZE", 32)))
             return QualityProfileConfig(
                 name=QualityProfileName.FAST.value,
                 display_name="Fast (Rapid Preview)",
@@ -147,7 +147,7 @@ class QualityProfileManager:
         # STANDARD Profile (Standard HD - Recommended Balanced Quality)
         elif target_name == QualityProfileName.STANDARD.value:
             std_height = int(os.getenv("STANDARD_VIDEO_HEIGHT", getattr(BaseConfig, "STANDARD_VIDEO_HEIGHT", 720)))
-            std_batch = int(os.getenv("STANDARD_WAV2LIP_BATCH_SIZE", getattr(BaseConfig, "STANDARD_WAV2LIP_BATCH_SIZE", 12)))
+            std_batch = int(os.getenv("STANDARD_WAV2LIP_BATCH_SIZE", getattr(BaseConfig, "STANDARD_WAV2LIP_BATCH_SIZE", 32)))
             return QualityProfileConfig(
                 name=QualityProfileName.STANDARD.value,
                 display_name="Standard HD (Recommended)",
@@ -165,7 +165,7 @@ class QualityProfileManager:
         # HIGH Profile (Studio Fidelity)
         else:
             high_height = int(os.getenv("HIGH_VIDEO_HEIGHT", getattr(BaseConfig, "HIGH_VIDEO_HEIGHT", 1080)))
-            high_batch = int(os.getenv("HIGH_WAV2LIP_BATCH_SIZE", getattr(BaseConfig, "HIGH_WAV2LIP_BATCH_SIZE", 16)))
+            high_batch = int(os.getenv("HIGH_WAV2LIP_BATCH_SIZE", getattr(BaseConfig, "HIGH_WAV2LIP_BATCH_SIZE", 48)))
             return QualityProfileConfig(
                 name=QualityProfileName.HIGH.value,
                 display_name="High Quality (Studio)",
@@ -211,36 +211,45 @@ class QualityProfileManager:
 
 def get_video_stream_info(video_path: Union[str, Path]) -> Dict[str, Any]:
     """
-    Probes video dimensions, FPS, frame count, and duration using FFprobe.
+    Probes video dimensions, FPS, frame count, and duration using the centralized
+    media prober (verified FFprobe or verified FFmpeg + OpenCV fallback).
     """
-    cmd = [
-        "ffprobe", "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,r_frame_rate,duration,nb_frames",
-        "-show_entries", "format=duration,size",
-        "-of", "json",
-        str(video_path)
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    data = json.loads(res.stdout)
-    streams = data.get("streams", [])
-    if not streams:
+    from utils.ffmpeg_utils import probe_media_info
+
+    data = probe_media_info(video_path)
+    if not data.get("has_video"):
         raise ValueError(f"No video stream found in '{video_path}'")
 
-    v = streams[0]
+    v = data.get("video", {})
     w = int(v.get("width", 0))
     h = int(v.get("height", 0))
-    
-    r_fps = v.get("r_frame_rate", "25/1")
-    try:
-        num, den = map(float, r_fps.split("/"))
-        fps = num / den if den > 0 else 25.0
-    except Exception:
-        fps = 25.0
+    fps = float(v.get("fps") or 0.0)
+    if fps <= 0:
+        r_fps = v.get("r_frame_rate", "25/1")
+        try:
+            num, den = map(float, str(r_fps).split("/"))
+            fps = num / den if den > 0 else 25.0
+        except Exception:
+            fps = 25.0
 
-    dur_str = v.get("duration") or data.get("format", {}).get("duration")
-    duration = float(dur_str) if dur_str else 0.0
-    frame_count = int(v.get("nb_frames") or int(round(duration * fps)))
+    duration = float(v.get("duration") or data.get("duration") or 0.0)
+    frame_count = int(round(duration * fps)) if duration > 0 else 0
+
+    try:
+        import cv2
+        cap = cv2.VideoCapture(str(video_path))
+        if cap.isOpened():
+            cv_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if cv_frames > 0:
+                frame_count = cv_frames
+                if duration > 0.5:
+                    avg_fps = frame_count / duration
+                    if abs(fps - avg_fps) > 5.0 and avg_fps >= 10.0:
+                        logger.info(f"Correcting container nominal FPS {fps:.2f} to physical stream FPS {avg_fps:.2f}")
+                        fps = avg_fps
+        cap.release()
+    except Exception:
+        pass
 
     return {
         "width": w,
@@ -340,14 +349,18 @@ def prepare_processing_video(
         target_h = int(round(src_h / 2.0) * 2)
         filters.append(f"scale={target_w}:{target_h}")
 
-    if needs_fps_change:
+    if needs_fps_change and profile.target_fps is not None:
         target_fps = profile.target_fps
         filters.append(f"fps={target_fps}")
+    else:
+        filters.append(f"fps={src_fps:.3f}")
 
     filter_str = ",".join(filters)
+    from utils.ffmpeg_utils import get_ffmpeg_executable
+    ffmpeg_exe = get_ffmpeg_executable()
 
     cmd = [
-        "ffmpeg", "-y",
+        ffmpeg_exe, "-y",
         "-i", str(src_path),
         "-vf", filter_str,
         "-c:v", "libx264",

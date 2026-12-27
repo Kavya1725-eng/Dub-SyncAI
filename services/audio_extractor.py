@@ -48,51 +48,21 @@ class AudioExtractorService:
 
     def get_ffmpeg_executable(self) -> str:
         """
-        Dynamically resolves the path to the FFmpeg binary.
-        Prioritizes the modern bundled imageio_ffmpeg binary (v7.1+), then custom env var,
-        then system PATH.
+        Dynamically resolves and execution-verifies the path to the FFmpeg binary
+        via the centralized utils.ffmpeg_utils resolver.
         """
         if self._ffmpeg_path and os.path.isfile(self._ffmpeg_path):
             return self._ffmpeg_path
 
-        # 1. Check custom environment variable
-        env_ffmpeg = os.getenv("FFMPEG_BINARY")
-        if env_ffmpeg and os.path.isfile(env_ffmpeg):
-            self._ffmpeg_path = env_ffmpeg
+        try:
+            from utils.ffmpeg_utils import get_ffmpeg_executable as resolve_verified_ffmpeg
+            self._ffmpeg_path = resolve_verified_ffmpeg()
             return self._ffmpeg_path
-
-        # 2. Check modern bundled imageio_ffmpeg binary first
-        if imageio_ffmpeg is not None:
-            try:
-                bundled_ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-                if bundled_ffmpeg and os.path.isfile(bundled_ffmpeg):
-                    self._ffmpeg_path = bundled_ffmpeg
-                    return self._ffmpeg_path
-            except Exception as e:
-                logger.debug(f"imageio_ffmpeg resolution notice: {e}")
-
-        # 3. Check system PATH via shutil.which
-        system_ffmpeg = shutil.which("ffmpeg")
-        if system_ffmpeg and os.path.isfile(system_ffmpeg):
-            self._ffmpeg_path = system_ffmpeg
-            return self._ffmpeg_path
-
-        # 4. Standard Windows / Linux fallback paths
-        candidate_paths = [
-            r"C:\ffmpeg\bin\ffmpeg.exe",
-            r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-            "/usr/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-        ]
-        for candidate in candidate_paths:
-            if os.path.isfile(candidate):
-                self._ffmpeg_path = candidate
-                return self._ffmpeg_path
-
-        raise FFmpegNotFoundError(
-            "FFmpeg executable was not found on this system. "
-            "Please install FFmpeg or set the FFMPEG_BINARY environment variable."
-        )
+        except Exception as exc:
+            raise FFmpegNotFoundError(
+                "FFmpeg executable was not found on this system. "
+                "Please install FFmpeg or set the FFMPEG_BINARY environment variable."
+            ) from exc
 
     def is_ffmpeg_available(self) -> bool:
         """Checks if a valid FFmpeg binary is available on the host machine."""

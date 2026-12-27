@@ -390,6 +390,14 @@ class IncrementalPipelineOrchestrator:
                     target_lang=target_lang,
                     session_id=job_id
                 )
+                if (
+                    str(getattr(tts_result, "status", "completed")).lower() == "failed"
+                    or not tts_result.internal_path
+                    or not os.path.exists(tts_result.internal_path)
+                ):
+                    raise RuntimeError(
+                        f"Incremental TTS failed for segment {sid}: {getattr(tts_result, 'error_message', 'empty/failed audio')}"
+                    )
                 t_tts_ready = time.time() - t0_pipeline
                 rec.synthesized_audio_uri = tts_result.audio_id
                 rec.tts_ready_time = t_tts_ready
@@ -463,8 +471,10 @@ class IncrementalPipelineOrchestrator:
                 out_chunk_path = str(job_dir / f"chunk_dubbed_{sid:04d}.mp4")
 
                 # Slice source video chunk corresponding to segment
+                from utils.ffmpeg_utils import get_ffmpeg_executable
+                ffmpeg_exe = get_ffmpeg_executable()
                 cmd_v_slice = [
-                    "ffmpeg", "-y",
+                    ffmpeg_exe, "-y",
                     "-ss", str(asr_seg.start),
                     "-t", str(seg_dur),
                     "-i", video_path,
@@ -544,8 +554,10 @@ class IncrementalPipelineOrchestrator:
                         f.write(f"file '{Path(seg_rec.dubbed_video_chunk_path).resolve().as_posix()}'\n")
 
             final_master_video = str(output_dir / f"dubbed_{target_lang}_{job.original_filename}")
+            from utils.ffmpeg_utils import get_ffmpeg_executable
+            ffmpeg_exe = get_ffmpeg_executable()
             cmd_concat_master = [
-                "ffmpeg", "-y",
+                ffmpeg_exe, "-y",
                 "-f", "concat",
                 "-safe", "0",
                 "-i", str(concat_manifest),

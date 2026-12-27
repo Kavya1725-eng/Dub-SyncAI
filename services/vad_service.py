@@ -386,9 +386,11 @@ class VADService:
         """
         Path(output_cleaned_wav_path).parent.mkdir(parents=True, exist_ok=True)
         import subprocess
+        from utils.ffmpeg_utils import get_ffmpeg_executable
 
+        ffmpeg_exe = get_ffmpeg_executable()
         cmd = [
-            "ffmpeg", "-y",
+            ffmpeg_exe, "-y",
             "-i", str(input_wav_path),
             "-af", "highpass=f=80,lowpass=f=7500,afftdn=nf=-25",
             str(output_cleaned_wav_path)

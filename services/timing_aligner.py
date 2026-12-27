@@ -428,11 +428,13 @@ class TimingAlignerService:
                 shutil.copyfile(chunk_wav, output_chunk_wav)
                 return output_chunk_wav
 
-            # Attempt FFmpeg atempo first
+            # Attempt verified FFmpeg atempo first
             ffmpeg_success = False
             try:
+                from utils.ffmpeg_utils import get_ffmpeg_executable
+                ffmpeg_exe = get_ffmpeg_executable()
                 cmd = [
-                    "ffmpeg", "-y",
+                    ffmpeg_exe, "-y",
                     "-i", chunk_wav,
                     "-filter:a", f"atempo={speed_ratio:.4f}",
                     "-ar", str(self.sample_rate),

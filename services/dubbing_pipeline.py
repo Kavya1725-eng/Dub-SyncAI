@@ -25,6 +25,7 @@ import json
 import uuid
 import shutil
 import subprocess
+import concurrent.futures
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Tuple, Callable, Union
@@ -217,33 +218,24 @@ def validate_final_audio_file(
     if size < 44:  # Minimum valid WAV header is 44 bytes
         return False, telemetry, f"Aligned audio file is empty or corrupted ({size} bytes): {path}"
 
-    # 1. Probe with FFprobe
-    cmd_probe = [
-        "ffprobe", "-v", "error",
-        "-select_streams", "a:0",
-        "-show_entries", "stream=codec_name,sample_rate,channels,duration",
-        "-show_entries", "format=duration,size",
-        "-of", "json",
-        str(path)
-    ]
+    # 1. Probe with centralized media prober (verified FFprobe or verified FFmpeg + soundfile/wave)
     try:
-        res = subprocess.run(cmd_probe, capture_output=True, text=True, check=True)
-        probe_data = json.loads(res.stdout)
-        streams = probe_data.get("streams", [])
-        if not streams:
-            return False, telemetry, "No audio stream found in master WAV file via FFprobe."
+        from utils.ffmpeg_utils import probe_media_info, verify_media_decodable
 
-        a_stream = streams[0]
+        probe_data = probe_media_info(path)
+        if not probe_data.get("has_audio"):
+            return False, telemetry, "No audio stream found in master WAV file."
+
+        a_stream = probe_data.get("audio", {})
         actual_sr = int(a_stream.get("sample_rate", 0))
         actual_ch = int(a_stream.get("channels", 0))
-        
-        dur_str = a_stream.get("duration") or probe_data.get("format", {}).get("duration")
-        actual_dur = float(dur_str) if dur_str else 0.0
+        actual_dur = float(a_stream.get("duration") or probe_data.get("duration") or 0.0)
 
         telemetry["sample_rate"] = actual_sr
         telemetry["channels"] = actual_ch
         telemetry["duration"] = round(actual_dur, 3)
-        telemetry["codec"] = a_stream.get("codec_name", "unknown")
+        telemetry["codec"] = a_stream.get("codec_name", "pcm_s16le")
+        telemetry["probe_backend"] = probe_data.get("probe_backend", "ffmpeg_inspect")
 
         if actual_sr != sample_rate:
             return False, telemetry, f"Sample rate mismatch: expected {sample_rate}Hz, got {actual_sr}Hz."
@@ -264,23 +256,14 @@ def validate_final_audio_file(
                     f"Expected: {expected_duration:.2f}s, Actual: {actual_dur:.2f}s."
                 )
 
-    except subprocess.CalledProcessError as e:
-        return False, telemetry, f"FFprobe audio inspection failed: {e.stderr.strip()}"
     except Exception as e:
         return False, telemetry, f"Audio format probe error: {str(e)}"
 
     # 2. Full FFmpeg Packet & Stream Decoding Test
-    cmd_decode = [
-        "ffmpeg", "-v", "error",
-        "-i", str(path),
-        "-f", "null",
-        "-"
-    ]
     try:
-        dec_res = subprocess.run(cmd_decode, capture_output=True, text=True)
-        if dec_res.returncode != 0:
-            err_msg = dec_res.stderr.strip() or "Unknown FFmpeg decoding error"
-            return False, telemetry, f"FFmpeg audio decode test failed: {err_msg}"
+        dec_ok, dec_err = verify_media_decodable(path)
+        if not dec_ok:
+            return False, telemetry, f"FFmpeg audio decode test failed: {dec_err or 'Unknown FFmpeg decoding error'}"
         telemetry["decode_test_passed"] = True
     except Exception as e:
         return False, telemetry, f"FFmpeg decode execution error: {str(e)}"
@@ -332,49 +315,44 @@ def validate_final_video_file(
     if size < 1024:  # Under 1 KB is not a valid MP4
         return False, telemetry, f"Final video file is suspiciously small ({size} bytes): {path}"
 
-    # 1. Probe streams with FFprobe
-    cmd_probe = [
-        "ffprobe", "-v", "error",
-        "-show_streams",
-        "-show_format",
-        "-of", "json",
-        str(path)
-    ]
+    # 1. Probe streams with centralized media prober
     try:
-        res = subprocess.run(cmd_probe, capture_output=True, text=True, check=True)
-        probe_data = json.loads(res.stdout)
-        streams = probe_data.get("streams", [])
-        v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
-        a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+        from utils.ffmpeg_utils import probe_media_info, verify_media_decodable
 
-        if not v_stream:
+        probe_data = probe_media_info(path)
+        if not probe_data.get("has_video"):
             return False, telemetry, "No video stream found in final MP4 output."
-        if not a_stream:
+        if not probe_data.get("has_audio"):
             return False, telemetry, "No audio stream found in final MP4 output."
+
+        v_stream = probe_data.get("video", {})
+        a_stream = probe_data.get("audio", {})
 
         telemetry["has_video"] = True
         telemetry["has_audio"] = True
         telemetry["video_codec"] = v_stream.get("codec_name")
         telemetry["audio_codec"] = a_stream.get("codec_name")
+        telemetry["probe_backend"] = probe_data.get("probe_backend", "ffmpeg_inspect")
+
         w = int(v_stream.get("width", 0))
         h = int(v_stream.get("height", 0))
         telemetry["resolution"] = (w, h)
+        telemetry["aspect_ratio"] = round(w / h, 3) if h > 0 else 0.0
 
         if w <= 0 or h <= 0:
             return False, telemetry, f"Invalid video dimensions ({w}x{h})."
 
-        # Frame rate
-        r_frame_rate = v_stream.get("r_frame_rate", "25/1")
-        try:
-            num, den = map(float, r_frame_rate.split("/"))
-            fps = num / den if den > 0 else 25.0
-        except Exception:
-            fps = 25.0
+        fps = float(v_stream.get("fps") or 25.0)
         telemetry["fps"] = round(fps, 2)
 
-        # Duration
-        dur_str = probe_data.get("format", {}).get("duration") or v_stream.get("duration")
-        duration = float(dur_str) if dur_str else 0.0
+        v_dur = float(v_stream.get("duration") or 0.0)
+        a_dur = float(a_stream.get("duration") or 0.0)
+        if v_dur > 0 and a_dur > 0:
+            telemetry["av_sync_drift_seconds"] = round(abs(v_dur - a_dur), 3)
+        else:
+            telemetry["av_sync_drift_seconds"] = 0.0
+
+        duration = float(probe_data.get("duration") or v_stream.get("duration") or 0.0)
         telemetry["duration"] = round(duration, 3)
 
         if duration <= 0.05:
@@ -390,34 +368,43 @@ def validate_final_video_file(
                     f"Drift: {drift:.2f}s (tolerance: {allowed:.2f}s)."
                 )
 
-        # Frame count check with OpenCV
+        # Frame count & black-frame corruption inspection with OpenCV
         cap = cv2.VideoCapture(str(path))
         if not cap.isOpened():
             return False, telemetry, f"OpenCV failed to open final video container: {path}"
         frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        cap.release()
         telemetry["frame_count"] = frame_count
 
         if frame_count <= 0:
-            return False, telemetry, f"Video contains 0 playable frames."
+            cap.release()
+            return False, telemetry, "Video contains 0 playable frames."
 
-    except subprocess.CalledProcessError as e:
-        return False, telemetry, f"FFprobe video validation failed: {e.stderr.strip()}"
+        sample_indices = sorted({int(i * (frame_count - 1) / min(9, max(1, frame_count - 1))) for i in range(min(10, frame_count))})
+        black_frames = 0
+        sampled_ok = 0
+        for s_idx in sample_indices:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, s_idx)
+            ok_f, frm = cap.read()
+            if ok_f and frm is not None and frm.size > 0:
+                sampled_ok += 1
+                mean_luma = float(np.mean(frm))
+                std_luma = float(np.std(frm))
+                if mean_luma < 1.5 and std_luma < 0.5:
+                    black_frames += 1
+        cap.release()
+        telemetry["sampled_frames"] = sampled_ok
+        telemetry["black_frame_count"] = black_frames
+        if frame_count >= 5 and sampled_ok > 0 and black_frames == sampled_ok:
+            return False, telemetry, "Final video stream consists exclusively of blank black frames."
+
     except Exception as e:
         return False, telemetry, f"Video inspection exception: {str(e)}"
 
     # 2. Full FFmpeg Video + Audio Packet Decoding Test
-    cmd_decode = [
-        "ffmpeg", "-v", "error",
-        "-i", str(path),
-        "-f", "null",
-        "-"
-    ]
     try:
-        dec_res = subprocess.run(cmd_decode, capture_output=True, text=True)
-        if dec_res.returncode != 0:
-            err_msg = dec_res.stderr.strip() or "Stream decoding error"
-            return False, telemetry, f"FFmpeg video decode test failed: {err_msg}"
+        dec_ok, dec_err = verify_media_decodable(path)
+        if not dec_ok:
+            return False, telemetry, f"FFmpeg video decode test failed: {dec_err or 'Stream decoding error'}"
         telemetry["decode_test_passed"] = True
     except Exception as e:
         return False, telemetry, f"FFmpeg decode command error: {str(e)}"
@@ -467,7 +454,26 @@ class DubbingPipelineService:
         self.classifier = speaker_classifier or SpeakerClassifierService()
         self.translator = translator_service or TranslatorService()
         self.vad = vad_service or VADService()
-        self.tts = tts_service or TTSService()
+        self.indicf5_enabled = bool(
+            (app.config.get("DUBSYNC_INDICF5_ENABLED", False) if app is not None else False)
+            or os.getenv("DUBSYNC_INDICF5_ENABLED", "false").lower() == "true"
+        )
+        if tts_service is not None:
+            self.tts = tts_service
+        elif self.indicf5_enabled:
+            self.tts = TTSService(
+                provider_type="indicf5",
+                worker_url=(app.config.get("INDICF5_WORKER_URL") if app is not None else None),
+                quality_profile=(app.config.get("INDICF5_QUALITY_PROFILE") if app is not None else None),
+                timeout_seconds=(app.config.get("INDICF5_WORKER_TIMEOUT_SECONDS") if app is not None else None),
+                worker_token=(app.config.get("INDICF5_WORKER_TOKEN") if app is not None else None),
+                allow_fallback=(
+                    app.config.get("INDICF5_ALLOW_FALLBACK_TO_INDIC_TTS", True)
+                    if app is not None else None
+                ),
+            )
+        else:
+            self.tts = TTSService()
         self.aligner = timing_aligner or TimingAlignerService(vad_service=self.vad)
         self.assembler = audio_assembler or AudioAssemblyService(
             target_sample_rate=16000,
@@ -533,6 +539,7 @@ class DubbingPipelineService:
         gpu_telemetry = {}
         try:
             from services.device_manager import device_manager
+            device_manager.set_active_stage_and_model(stage, current_step)
             meta = job.get_processing_metadata()
             gpu_telemetry = device_manager.get_telemetry_snapshot()
             meta["gpu_telemetry"] = gpu_telemetry
@@ -608,7 +615,8 @@ class DubbingPipelineService:
                   sub_translation, sub_tts, sub_alignment, sub_lipsync, sub_final):
             p.mkdir(parents=True, exist_ok=True)
 
-        output_dir = Path("outputs") / job_id
+        output_root = Path(self.app.config.get("OUTPUT_FOLDER", "outputs")) if (self.app and hasattr(self.app, "config")) else Path("outputs")
+        output_dir = output_root / job_id
         output_dir.mkdir(parents=True, exist_ok=True)
 
         stage_durations: Dict[str, float] = {}
@@ -627,6 +635,8 @@ class DubbingPipelineService:
             "stage_durations": stage_durations
         }
 
+        vt_executor = None
+        vt_future = None
         try:
             # ------------------------------------------------------------------
             # Stage 1: VALIDATION & VIDEO PREPARATION
@@ -700,6 +710,33 @@ class DubbingPipelineService:
             )
             meta_log["video_transformation"] = transformation_meta
             stage_durations["validation"] = round(time.time() - t_stage, 3)
+
+            def on_tracking_progress(cur_f: int, tot_f: int, pct: int):
+                try:
+                    self._emit_event(
+                        job_id=job_id,
+                        event_type="VISUAL_TRACKING_PROGRESS",
+                        message=f"Tracking visible faces: frame {cur_f}/{tot_f} ({pct}%)",
+                        progress=36,
+                        payload={"status": PipelineStage.DETECTING_SPEAKERS, "current_frame": cur_f, "total_frames": tot_f, "percentage": pct}
+                    )
+                except Exception:
+                    pass
+
+            # Optional concurrent visual tracking (disabled by default on CPU-bound laptops to avoid starving librosa/NLLB)
+            if os.getenv("PARALLEL_VISUAL_TRACKING", "false").lower() == "true":
+                try:
+                    vt_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                    vt_future = vt_executor.submit(
+                        visual_speaker_tracking_service.track_video_faces,
+                        processing_video_path,
+                        2,
+                        None,
+                        on_tracking_progress,
+                    )
+                except Exception as vt_start_err:
+                    logger.debug(f"Async visual tracking launch skipped: {vt_start_err}")
+                    vt_future = None
 
             self._log_step(
                 job_id,
@@ -781,6 +818,14 @@ class DubbingPipelineService:
                 f"Confidence: {transcription_result.language_probability*100:.1f}%) in {stage_durations['transcribing']}s."
             )
 
+            # Release Faster-Whisper VRAM before downstream stages
+            try:
+                if hasattr(self.asr, "unload_model"):
+                    self.asr.unload_model()
+                device_manager.clear_memory("After Stage 3 ASR")
+            except Exception:
+                pass
+
             # ------------------------------------------------------------------
             # Stage 4: SPEAKER DIARIZATION (pyannote.audio / GPU-first Clustering)
             # ------------------------------------------------------------------
@@ -794,6 +839,8 @@ class DubbingPipelineService:
                     asr_segments=asr_segments,
                     output_json_path=str(sub_diarization / "diarization.json")
                 )
+                if diarization_segments:
+                    asr_segments = diarization_segments
             except Exception as e:
                 logger.warning(f"Diarization error ({e}), applying single-speaker default.")
                 diarization_segments = []
@@ -818,15 +865,11 @@ class DubbingPipelineService:
             )
 
             # ------------------------------------------------------------------
-            # Stage 5: SPEAKER GENDER CLASSIFICATION & PROFILE BUILDING
+            # Stage 5: SPEAKER VOICE PROFILES & CLONE REGISTRY
             # ------------------------------------------------------------------
             t_stage = time.time()
-            # ------------------------------------------------------------------
-            # Stage 5: SPEAKER GENDER CLASSIFICATION, GLOBAL VOICE PROFILES & CLONE REGISTRY
-            # ------------------------------------------------------------------
-            t_stage = time.time()
-            self._update_job_stage(job, PipelineStage.CLASSIFYING_SPEAKERS, 32, "Classifying speaker gender and building global voice profiles")
-            self._log_step(job_id, "Speaker Classification", "started", "Extracting acoustic F0 and formant features to estimate speaker gender & global voice profiles...")
+            self._update_job_stage(job, PipelineStage.CLASSIFYING_SPEAKERS, 32, "Building speaker voice profiles from acoustic features")
+            self._log_step(job_id, "Speaker Classification", "started", "Extracting acoustic pitch (F0) and formant characteristics to build speaker voice profiles...")
 
             try:
                 # Extract acoustic emotion per speech interval
@@ -834,7 +877,8 @@ class DubbingPipelineService:
                 speaker_profiles = self.classifier.classify_speaker_segments(
                     audio_path=raw_audio_path,
                     diarization_segments=asr_segments,
-                    output_dir=str(sub_speaker_profiles)
+                    output_dir=str(sub_speaker_profiles),
+                    target_language=job.target_language
                 )
             except Exception as e:
                 logger.warning(f"Speaker classification fallback ({e})")
@@ -844,6 +888,12 @@ class DubbingPipelineService:
                 }
 
             profiles_summary = {}
+            job_meta = job.get_processing_metadata() if hasattr(job, "get_processing_metadata") else {}
+            speaker_voice_overrides = (
+                job_meta.get("speaker_voice_overrides") or
+                getattr(job, "speaker_voice_overrides", None) or
+                {}
+            )
             global_speaker_mappings = {}
             for spk_idx, (spk_id, prof) in enumerate(speaker_profiles.items()):
                 profiles_summary[spk_id] = {
@@ -851,6 +901,8 @@ class DubbingPipelineService:
                     "confidence": prof.gender_confidence,
                     "voice_type": prof.voice_type
                 }
+                spk_override = speaker_voice_overrides.get(spk_id)
+                spk_ref_audio = getattr(prof, "reference_audio", None) or raw_audio_path
                 # Register in persistent speaker voice registry
                 try:
                     speaker_voice_registry.register_or_update_speaker(
@@ -862,18 +914,19 @@ class DubbingPipelineService:
                         spectral_centroid=float(prof.metrics.get("spectral_centroid_hz", 0.0) or 0.0),
                         gender=prof.gender,
                         confidence=prof.gender_confidence,
-                        reference_audio_path=raw_audio_path,
-                        speaker_index=spk_idx
+                        reference_audio_path=spk_ref_audio,
+                        speaker_index=spk_idx,
+                        voice_override=spk_override
                     )
                 except Exception as reg_err:
                     logger.warning(f"Speaker voice registry registration note: {reg_err}")
 
-                # Create persistent Global Voice Profile (ONCE per video)
+                # Create persistent Global Voice Profile (ONCE per video using isolated speaker audio)
                 try:
                     vp = voice_profile_service.create_global_voice_profile(
                         job_id=job.id,
                         speaker_id=spk_id,
-                        reference_audio_path=raw_audio_path,
+                        reference_audio_path=spk_ref_audio,
                         target_language=job.target_language,
                         consent_status=getattr(job, "voice_consent_status", "authorized")
                     )
@@ -903,9 +956,18 @@ class DubbingPipelineService:
             # Stage 5b: VISUAL FACE TRACKING & SPEAKER-FACE ASSOCIATION
             # ------------------------------------------------------------------
             t_stage = time.time()
+            self._update_job_stage(job, PipelineStage.DETECTING_SPEAKERS, 36, "Tracking multi-speaker visual face trajectories & spatial association")
             self._log_step(job_id, "Visual Tracking", "started", "Detecting multi-face trajectories and mapping acoustic speakers to visual tracks...")
+
             try:
-                visual_tracks = visual_speaker_tracking_service.track_video_faces(processing_video_path)
+                if vt_future is not None:
+                    visual_tracks = vt_future.result()
+                else:
+                    visual_tracks = visual_speaker_tracking_service.track_video_faces(
+                        processing_video_path,
+                        sample_step=2,
+                        progress_callback=on_tracking_progress
+                    )
                 speaker_to_track_map = visual_speaker_tracking_service.associate_speakers_with_visual_tracks(
                     asr_segments,
                     fps=float(media_meta.get("fps", 25.0))
@@ -914,6 +976,12 @@ class DubbingPipelineService:
                 logger.warning(f"Visual face tracking fallback ({e})")
                 visual_tracks = {}
                 speaker_to_track_map = {}
+            finally:
+                if vt_executor is not None:
+                    try:
+                        vt_executor.shutdown(wait=False)
+                    except Exception:
+                        pass
 
             tracks_json_path = str(sub_diarization / "visual_face_tracks.json")
             with open(tracks_json_path, "w", encoding="utf-8") as f:
@@ -941,30 +1009,39 @@ class DubbingPipelineService:
             self._update_job_stage(job, PipelineStage.TRANSLATING, 40, f"Applying Custom Dictionary & Translating segments to {target_lang_name} via NLLB-200")
             self._log_step(job_id, "Text Translation", "started", f"Applying custom dictionary normalization and translating {len(asr_segments)} segments to {target_lang_name}...")
 
-            # 6a. Apply Custom Dictionary Normalization without modifying original transcript
+            # 6a. Identify matching Custom Dictionary glossary terms WITHOUT corrupting English NMT input
             normalized_texts = []
             dictionary_applied_count = 0
             for seg in asr_segments:
                 orig_text = seg.get("text", "")
-                norm_text, replacements = custom_dictionary_service.normalize_text(
+                seg["original_text"] = orig_text
+                seg["normalized_text"] = orig_text
+                seg["glossary_matches"] = custom_dictionary_service.find_matching_entries(
                     text=orig_text,
                     target_language=job.target_language,
                     user_id=job.user_id
                 )
-                seg["original_text"] = orig_text
-                seg["normalized_text"] = norm_text
-                seg["dictionary_replacements"] = replacements
-                normalized_texts.append(norm_text)
-                if replacements:
-                    dictionary_applied_count += len(replacements)
+                normalized_texts.append(orig_text)
 
-            # 6b. Neural Translation on Normalized Text
-            # We construct a temporary segment list with normalized text for NLLB
+            # 6b. Merge mid-sentence ASR fragments into coherent sentence units before NMT
             segments_for_translation = []
             for seg in asr_segments:
                 s_copy = dict(seg)
-                s_copy["text"] = seg.get("normalized_text", seg.get("text", ""))
+                s_copy["text"] = seg.get("original_text", seg.get("text", ""))
                 segments_for_translation.append(s_copy)
+            raw_asr_count = len(segments_for_translation)
+            segments_for_translation = self.translator.merge_fragmented_segments_for_translation(
+                segments_for_translation
+            )
+            if len(segments_for_translation) != raw_asr_count:
+                logger.info(
+                    f"[Job {job_id}] Merged {raw_asr_count} fragmented ASR segments -> "
+                    f"{len(segments_for_translation)} sentence-coherent unit(s) before NLLB translation."
+                )
+            meta_log["asr_segment_count_raw"] = raw_asr_count
+            meta_log["translation_unit_count"] = len(segments_for_translation)
+            # Align asr_segments list to merged sentence units so downstream timestamps & speaker IDs stay 1:1
+            asr_segments = segments_for_translation
 
             try:
                 translated_segments = self.translator.translate_segments(
@@ -977,14 +1054,70 @@ class DubbingPipelineService:
                 self._log_step(job_id, "Text Translation", "failed", err_msg)
                 raise TextTranslationError(err_msg) from e
 
+            # 6c. Enforce Custom Dictionary glossary terms on the translated output
+            for idx, seg in enumerate(translated_segments):
+                src_eng = asr_segments[idx].get("original_text", "") if idx < len(asr_segments) else seg.get("original_text", "")
+                raw_trans = seg.get("translated_text") or seg.get("translation") or ""
+                enforced_trans, applied_glossary = custom_dictionary_service.enforce_glossary_on_translation(
+                    source_text=src_eng,
+                    translated_text=raw_trans,
+                    target_language=job.target_language,
+                    user_id=job.user_id
+                )
+                seg["translated_text"] = enforced_trans
+                seg["translation"] = enforced_trans
+                seg["dictionary_replacements"] = applied_glossary
+                if applied_glossary:
+                    dictionary_applied_count += len(applied_glossary)
+
+            # Prepare verified Devanagari phonetic references ONCE per speaker when IndicF5 is enabled
+            indicf5_ref_cache: Dict[str, Dict[str, Any]] = {}
+            if self.indicf5_enabled:
+                from services.tts.phonetic_ref import prepare_speaker_phonetic_reference
+                for spk_id in unique_speakers:
+                    prof = speaker_profiles.get(spk_id)
+                    spk_rec = speaker_voice_registry.get_speaker(job.id, spk_id)
+                    ref_wav_cand = getattr(prof, "reference_audio", None) if prof else None
+                    if not ref_wav_cand and spk_rec is not None:
+                        ref_wav_cand = getattr(spk_rec, "reference_audio_path", None)
+                    ref_en_cand = (prof.metrics.get("ref_source_text_en") if (prof and isinstance(prof.metrics, dict)) else "") or ""
+                    ov = speaker_voice_overrides.get(spk_id) if isinstance(speaker_voice_overrides, dict) else None
+                    if isinstance(ov, dict) and ov.get("reference_text_phonetic") and ov.get("reference_audio"):
+                        indicf5_ref_cache[spk_id] = {
+                            "verified": True,
+                            "reference_audio": str(ov["reference_audio"]),
+                            "reference_text_phonetic": str(ov["reference_text_phonetic"]),
+                            "reference_text_english": str(ov.get("reference_text") or ""),
+                            "method": "explicit_job_override",
+                        }
+                    else:
+                        prep = prepare_speaker_phonetic_reference(
+                            ref_wav_cand,
+                            ref_en_cand,
+                            min_duration_s=0.8,
+                            min_words=2,
+                            transcribe_if_missing=True,
+                        )
+                        indicf5_ref_cache[spk_id] = prep
+                    logger.info(
+                        f"[Job {job_id}] [INDICF5_REF_PREP] {spk_id}: verified={indicf5_ref_cache[spk_id].get('verified')} "
+                        f"reason={indicf5_ref_cache[spk_id].get('reason', 'ok')} "
+                        f"words={indicf5_ref_cache[spk_id].get('word_count')} cov={indicf5_ref_cache[spk_id].get('dict_coverage_pct')}%"
+                    )
+                meta_log["indicf5_speaker_refs"] = {
+                    k: {kk: vv for kk, vv in v.items() if kk != "reference_audio"}
+                    for k, v in indicf5_ref_cache.items()
+                }
+
             # Assign distinct persistent target voices per speaker from Global Registry
             for idx, seg in enumerate(translated_segments):
-                spk_id = seg.get("speaker_id", "SPEAKER_00")
+                spk_id = seg.get("speaker_id") or (asr_segments[idx].get("speaker_id") if idx < len(asr_segments) else "SPEAKER_00")
+                seg["speaker_id"] = spk_id
                 prof = speaker_profiles.get(spk_id)
                 spk_gender = prof.gender if prof else "unknown"
                 spk_idx = unique_speakers.index(spk_id) if spk_id in unique_speakers else 0
                 
-                # Check Persistent Speaker Voice Registry first
+                # Check Persistent Speaker Voice Registry first so assigned voice never collides or drifts
                 spk_rec = speaker_voice_registry.get_speaker(job.id, spk_id)
                 if spk_rec:
                     assigned_v_id = spk_rec.target_voice_id
@@ -993,16 +1126,50 @@ class DubbingPipelineService:
                     spk_map = voice_clone_registry.get_speaker_mapping(job.id, spk_id)
                     assigned_v_id = spk_map.get("assigned_tts_voice_id") if spk_map else None
 
-                voice_prof = voice_registry.assign_voice(
-                    speaker_id=spk_id,
-                    gender=spk_gender,
-                    target_language=job.target_language,
-                    speaker_index=spk_idx
+                voice_prof = (
+                    (voice_registry.get_voice(assigned_v_id) if assigned_v_id else None)
+                    or voice_registry.assign_voice(
+                        speaker_id=spk_id,
+                        gender=spk_gender,
+                        target_language=job.target_language,
+                        speaker_index=spk_idx
+                    )
                 )
+                seg_dur = max(0.05, float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)))
+                v_cfg = voice_prof.to_dict()
+                v_cfg["target_duration"] = seg_dur
+                # Scope worker speaker cache ID per job so different videos never collide on 'SPEAKER_00'
+                v_cfg["speaker_id"] = f"{job.id[:8]}_{spk_id}" if self.indicf5_enabled else spk_id
+                v_cfg["voice_id"] = assigned_v_id or voice_prof.voice_id
+                # Propagate isolated per-speaker reference audio (never cross-substitute)
+                spk_ref_path = getattr(prof, "reference_audio", None) if prof else None
+                if not spk_ref_path and spk_rec is not None:
+                    spk_ref_path = getattr(spk_rec, "reference_audio_path", None)
+                if spk_ref_path and os.path.exists(str(spk_ref_path)):
+                    v_cfg["reference_audio"] = str(spk_ref_path)
+                # Inject verified phonetic Devanagari reference prepared automatically for IndicF5
+                prep_ref = indicf5_ref_cache.get(spk_id)
+                if prep_ref and prep_ref.get("verified"):
+                    v_cfg["reference_audio"] = prep_ref["reference_audio"]
+                    v_cfg["reference_text_phonetic"] = prep_ref["reference_text_phonetic"]
+                    v_cfg["reference_text"] = prep_ref.get("reference_text_english", "")
+                # Keep explicit job overrides taking highest precedence
+                spk_override_meta = speaker_voice_overrides.get(spk_id) if isinstance(speaker_voice_overrides, dict) else None
+                if isinstance(spk_override_meta, dict):
+                    if spk_override_meta.get("reference_audio") and os.path.exists(str(spk_override_meta["reference_audio"])):
+                        v_cfg["reference_audio"] = str(spk_override_meta["reference_audio"])
+                    if spk_override_meta.get("reference_text_phonetic"):
+                        v_cfg["reference_text_phonetic"] = str(spk_override_meta["reference_text_phonetic"])
+                    elif spk_override_meta.get("reference_text"):
+                        v_cfg["reference_text"] = str(spk_override_meta["reference_text"])
+                    if spk_override_meta.get("indicf5_profile"):
+                        v_cfg["indicf5_profile"] = str(spk_override_meta["indicf5_profile"])
+
                 seg["voice_id"] = assigned_v_id or voice_prof.voice_id
                 seg["voice_name"] = voice_prof.name
                 seg["speaker_gender"] = voice_prof.gender
-                seg["voice_config"] = voice_prof.to_dict()
+                seg["target_duration"] = seg_dur
+                seg["voice_config"] = v_cfg
                 seg["global_speaker_id"] = f"GLOBAL_{spk_id}"
                 seg["original_text"] = asr_segments[idx].get("original_text", "")
                 seg["normalized_text"] = asr_segments[idx].get("normalized_text", "")
@@ -1016,6 +1183,17 @@ class DubbingPipelineService:
                 json.dump(translated_segments, f, indent=2, ensure_ascii=False)
 
             job.translated_text = " ".join([s.get("translated_text", "") for s in translated_segments if s.get("translated_text")])
+            meta_log["translated_segments"] = [
+                {
+                    "segment_id": s.get("segment_id", idx + 1),
+                    "speaker_id": s.get("speaker_id"),
+                    "start": s.get("start"),
+                    "end": s.get("end"),
+                    "original_text": s.get("original_text", ""),
+                    "translated_text": s.get("translated_text", "")
+                }
+                for idx, s in enumerate(translated_segments)
+            ]
             db.session.commit()
             stage_durations["translating"] = round(time.time() - t_stage, 3)
             meta_log["translated_segment_count"] = len(translated_segments)
@@ -1027,18 +1205,57 @@ class DubbingPipelineService:
                 f"Translated {len(translated_segments)} segments to {target_lang_name} ({dictionary_applied_count} dictionary replacements applied) in {stage_durations['translating']}s."
             )
 
+            # Offload NLLB-200 from GPU VRAM after translation so Wav2Lip has full VRAM headroom
+            logger.info(f"[Job {job_id}] Stage 6 completed; releasing translation VRAM before Stage 7 TTS...")
+            try:
+                if hasattr(self.translator, "offload_to_cpu"):
+                    self.translator.offload_to_cpu()
+                device_manager.clear_memory("After Stage 6 Translation")
+            except Exception as offload_err:
+                logger.warning(f"[Job {job_id}] Non-fatal translation VRAM offload notice: {offload_err}")
+
             # ------------------------------------------------------------------
             # Stage 7: DURATION-CONSTRAINED MULTI-SPEAKER TTS
             # ------------------------------------------------------------------
             t_stage = time.time()
+            logger.info(f"[Job {job_id}] Entering Stage 7 (GENERATING_SPEECH) for {len(translated_segments)} segment(s).")
+            active_tts_label = (
+                "IndicF5 (Persistent GPU Worker)" if self.tts.provider_name == "indicf5" else "IndicTTS (CPU / Cloud)"
+            )
+            device_manager.set_active_stage_and_model("GENERATING_SPEECH", active_tts_label)
             self._update_job_stage(job, PipelineStage.GENERATING_SPEECH, 55, f"Synthesizing speaker-specific speech ({target_lang_name})")
             self._log_step(job_id, "Text-to-Speech", "started", f"Synthesizing {len(translated_segments)} speech chunks with duration control...")
 
             try:
+                _tts_last_db_update = [0.0]
+                _tts_total = max(1, len(translated_segments))
+                _tts_step_stride = 5 if _tts_total > 25 else (2 if _tts_total > 8 else 1)
+
+                def _on_tts_progress(done: int, total: int, seg_res: Any) -> None:
+                    now_t = time.time()
+                    should_emit = (
+                        done == 1
+                        or done == total
+                        or (done % _tts_step_stride == 0)
+                        or ((now_t - _tts_last_db_update[0]) >= 15.0)
+                    )
+                    if not should_emit:
+                        return
+                    _tts_last_db_update[0] = now_t
+                    # Smoothly report progress within existing Stage 7 band (55% -> 69%)
+                    pct = min(69, 55 + int(round((done / float(max(1, total))) * 14.0)))
+                    self._update_job_stage(
+                        job,
+                        PipelineStage.GENERATING_SPEECH,
+                        pct,
+                        f"Synthesizing speaker-specific speech ({target_lang_name}) — {done}/{total} chunks",
+                    )
+
                 tts_batch: TTSBatchResult = self.tts.synthesize_segments(
                     segments=translated_segments,
                     target_lang=job.target_language,
-                    session_id=job_id
+                    session_id=job_id,
+                    progress_callback=_on_tts_progress,
                 )
             except Exception as e:
                 err_msg = f"Text-to-Speech synthesis failed: {str(e)}"
@@ -1046,27 +1263,88 @@ class DubbingPipelineService:
                 self._log_step(job_id, "Text-to-Speech", "failed", err_msg)
                 raise SpeechSynthesisError(err_msg) from e
 
-            # Update segments with synthesized audio metadata and copy to sub_tts
+            # Verify that TTS generated valid, non-empty WAV files without silent failures
+            failed_tts_errors = []
+            valid_tts_count = 0
             for seg, tts_seg in zip(translated_segments, tts_batch.segments):
-                seg["synthesized_chunk_path"] = tts_seg.internal_path or tts_seg.synthesized_chunk_path
+                seg_text = str(seg.get("translated_text") or seg.get("translation") or "").strip()
+                chunk_path = tts_seg.internal_path or tts_seg.synthesized_chunk_path
+                seg_status = str(getattr(tts_seg, "status", "completed") or "").lower()
+                has_valid_file = (
+                    bool(chunk_path)
+                    and os.path.exists(chunk_path)
+                    and os.path.getsize(chunk_path) > 44
+                    and float(getattr(tts_seg, "duration", 0.0) or 0.0) > 0.0
+                )
+                if seg_text and (seg_status == "failed" or not has_valid_file):
+                    failed_tts_errors.append(
+                        f"seg {tts_seg.segment_id}: {getattr(tts_seg, 'error_message', None) or 'empty/missing WAV'}"
+                    )
+                    continue
+                if has_valid_file:
+                    valid_tts_count += 1
+
+                seg["synthesized_chunk_path"] = chunk_path
                 seg["audio_id"] = tts_seg.audio_id
                 seg["storage_key"] = tts_seg.storage_key
                 seg["storage_uri"] = f"private://audio/{job_id}/seg_{tts_seg.segment_id:04d}.wav"
                 seg["synthesized_duration"] = tts_seg.duration
 
                 # Copy to structured tts directory
-                if seg.get("synthesized_chunk_path") and os.path.exists(seg["synthesized_chunk_path"]):
+                if chunk_path and os.path.exists(chunk_path):
                     dest_chunk = str(sub_tts / f"seg_{tts_seg.segment_id:04d}.wav")
                     if not os.path.exists(dest_chunk):
                         try:
-                            shutil.copyfile(seg["synthesized_chunk_path"], dest_chunk)
+                            shutil.copyfile(chunk_path, dest_chunk)
                         except Exception:
                             pass
 
+            if failed_tts_errors or (len(translated_segments) > 0 and valid_tts_count == 0):
+                err_msg = (
+                    "Text-to-Speech failed to produce valid speech audio for segment(s): "
+                    + ("; ".join(failed_tts_errors) if failed_tts_errors else "0 playable chunks generated")
+                )
+                logger.error(f"[Job {job_id}] {err_msg}")
+                self._update_job_stage(job, PipelineStage.FAILED, 0, "Text-to-Speech Failed", error_message=err_msg)
+                self._log_step(job_id, "Text-to-Speech", "failed", err_msg)
+                raise SpeechSynthesisError(err_msg)
+
             stage_durations["generating_speech"] = round(time.time() - t_stage, 3)
+            seg_telemetry = []
+            indicf5_count = 0
+            fallback_count = 0
+            for tts_seg in tts_batch.segments:
+                sm = getattr(tts_seg, "metadata", None) or {}
+                prov_used = sm.get("provider") or tts_batch.provider_name
+                is_fb = bool(sm.get("is_fallback", False))
+                if prov_used == "indicf5" and not is_fb:
+                    indicf5_count += 1
+                elif is_fb:
+                    fallback_count += 1
+                seg_telemetry.append({
+                    "segment_id": tts_seg.segment_id,
+                    "provider": prov_used,
+                    "real_provider": sm.get("real_provider") or prov_used,
+                    "is_fallback": is_fb,
+                    "fallback_reason": sm.get("fallback_reason"),
+                    "speaker_id": sm.get("speaker_id"),
+                    "config_selected": sm.get("config_selected"),
+                    "duration": round(float(getattr(tts_seg, "duration", 0.0) or 0.0), 3),
+                    "isolated_tts_rtf": sm.get("isolated_tts_rtf"),
+                    "overflow_detected": sm.get("overflow_detected"),
+                    "overflow_s": sm.get("overflow_s"),
+                })
             meta_log["tts_segment_count"] = len(tts_batch.segments)
             meta_log["tts_provider"] = tts_batch.provider_name
+            meta_log["indicf5_enabled"] = self.indicf5_enabled
+            meta_log["indicf5_segments_count"] = indicf5_count
+            meta_log["tts_fallback_segments_count"] = fallback_count
+            meta_log["tts_segment_telemetry"] = seg_telemetry
             meta_log["tts_total_duration"] = tts_batch.total_duration
+            # Release job-scoped speaker mel caches from persistent IndicF5 worker to prevent VRAM buildup & cross-job SHA conflicts
+            if self.indicf5_enabled and hasattr(getattr(self.tts, "provider", None), "invalidate_speaker"):
+                for spk_id in unique_speakers:
+                    self.tts.provider.invalidate_speaker(f"{job.id[:8]}_{spk_id}")
             self._log_step(
                 job_id,
                 "Text-to-Speech",
@@ -1212,8 +1490,20 @@ class DubbingPipelineService:
             self._update_job_stage(job, PipelineStage.LIP_SYNC, 85, f"Executing Wav2Lip neural lip-synchronization ({quality_cfg.display_name})")
             self._log_step(job_id, "Lip Synchronization", "started", f"Synthesizing facial lip movements on speech-active intervals (Profile: {quality_cfg.name})...")
 
-            # Compute output partitions based on total video duration
-            partitions = global_timeline_service.compute_partitions(total_duration)
+            # Compute word/sentence-safe output partitions based on total video duration (10+10+5)
+            boundary_segments = []
+            base_segs = dub_segments if dub_segments else asr_segments
+            for b_idx, b_seg in enumerate(base_segs):
+                merged_b = dict(b_seg) if isinstance(b_seg, dict) else {}
+                if "words" not in merged_b and b_idx < len(asr_segments) and isinstance(asr_segments[b_idx], dict):
+                    merged_b["words"] = asr_segments[b_idx].get("words", [])
+                boundary_segments.append(merged_b)
+
+            partitions = global_timeline_service.compute_partitions(
+                total_duration,
+                speech_segments=boundary_segments if boundary_segments else None
+            )
+            meta_log["boundary_adjustments"] = [p.to_manifest_dict() for p in partitions if p.boundary_adjusted]
             job.segment_count = len(partitions)
             job.is_segmented = len(partitions) > 1
             job.current_segment = 1
@@ -1252,27 +1542,42 @@ class DubbingPipelineService:
                     part_vid_src = str(sub_lipsync / f"part_{p_idx:02d}_src.mp4")
                     part_aud_src = str(sub_lipsync / f"part_{p_idx:02d}_aud.wav")
 
-                    # Slice video slice with FFmpeg
+                    from utils.ffmpeg_utils import get_ffmpeg_executable
+                    ffmpeg_exe = get_ffmpeg_executable()
+
+                    # Slice video slice with verified FFmpeg
                     cmd_slice_v = [
-                        "ffmpeg", "-y",
+                        ffmpeg_exe, "-y",
                         "-ss", str(partition.start_seconds),
                         "-i", processing_video_path,
                         "-t", str(partition.duration_seconds),
-                        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
                         "-an", part_vid_src
                     ]
-                    subprocess.run(cmd_slice_v, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    res_v = subprocess.run(cmd_slice_v, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    if res_v.returncode != 0 or not os.path.exists(part_vid_src) or os.path.getsize(part_vid_src) == 0:
+                        err_tail = (res_v.stderr.decode("utf-8", errors="ignore") if res_v.stderr else "")[-300:]
+                        err_msg = f"Failed to slice video for Part {p_idx}/{len(partitions)} (rc={res_v.returncode}): {err_tail}"
+                        self._update_job_stage(job, PipelineStage.FAILED, 0, f"Video Slice Failed on Part {p_idx}", error_message=err_msg)
+                        self._log_step(job_id, "Lip Synchronization", "failed", err_msg)
+                        raise LipSyncProcessingError(err_msg)
 
-                    # Slice audio slice with FFmpeg
+                    # Slice audio slice with verified FFmpeg
                     cmd_slice_a = [
-                        "ffmpeg", "-y",
+                        ffmpeg_exe, "-y",
                         "-ss", str(partition.start_seconds),
                         "-i", master_aligned_audio,
                         "-t", str(partition.duration_seconds),
                         "-c:a", "pcm_s16le", "-ar", "16000", "-ac", "1",
                         part_aud_src
                     ]
-                    subprocess.run(cmd_slice_a, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    res_a = subprocess.run(cmd_slice_a, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    if res_a.returncode != 0 or not os.path.exists(part_aud_src) or os.path.getsize(part_aud_src) <= 44:
+                        err_tail = (res_a.stderr.decode("utf-8", errors="ignore") if res_a.stderr else "")[-300:]
+                        err_msg = f"Failed to slice audio for Part {p_idx}/{len(partitions)} (rc={res_a.returncode}): {err_tail}"
+                        self._update_job_stage(job, PipelineStage.FAILED, 0, f"Audio Slice Failed on Part {p_idx}", error_message=err_msg)
+                        self._log_step(job_id, "Lip Synchronization", "failed", err_msg)
+                        raise LipSyncProcessingError(err_msg)
 
                 def _lipsync_part_cb(p: LipSyncProgress):
                     base_p = 85 + int((p_idx - 1) / len(partitions) * 8)
@@ -1301,7 +1606,7 @@ class DubbingPipelineService:
                             ffmpeg_preset=quality_cfg.ffmpeg_preset,
                             audio_bitrate=quality_cfg.audio_bitrate,
                             crf=quality_cfg.crf,
-                            speaker_segments=asr_segments,
+                            speaker_segments=dub_segments if dub_segments else asr_segments,
                             visual_tracks=visual_tracks,
                             speaker_to_track_map=speaker_to_track_map,
                             global_start_offset=float(partition.start_seconds)
@@ -1330,6 +1635,11 @@ class DubbingPipelineService:
                 partition.is_completed = p_valid
                 partition.validation_status = "PASSED" if p_valid else "FAILED"
                 partition.output_filepath = part_out_video
+                if not p_valid:
+                    err_msg = f"Partition {p_idx}/{len(partitions)} failed validation: {p_err}"
+                    self._update_job_stage(job, PipelineStage.FAILED, 0, f"Partition {p_idx} Validation Failed", error_message=err_msg)
+                    self._log_step(job_id, "Lip Synchronization", "failed", err_msg)
+                    raise LipSyncProcessingError(err_msg)
 
                 segment_video_paths.append(part_out_video)
                 segment_manifest_items.append(partition.to_manifest_dict())
@@ -1367,14 +1677,16 @@ class DubbingPipelineService:
                 except Exception:
                     final_video_path = segment_video_paths[0]
             else:
-                # Concatenate parts via FFmpeg concat demuxer
+                # Concatenate parts via verified FFmpeg concat demuxer
+                from utils.ffmpeg_utils import get_ffmpeg_executable
+                ffmpeg_exe = get_ffmpeg_executable()
                 concat_list_file = str(output_dir / "concat_parts.txt")
                 with open(concat_list_file, "w", encoding="utf-8") as f:
                     for p_path in segment_video_paths:
                         f.write(f"file '{Path(p_path).name}'\n")
 
                 cmd_concat = [
-                    "ffmpeg", "-y",
+                    ffmpeg_exe, "-y",
                     "-f", "concat",
                     "-safe", "0",
                     "-i", concat_list_file,
@@ -1382,18 +1694,73 @@ class DubbingPipelineService:
                     final_video_path
                 ]
                 res_concat = subprocess.run(cmd_concat, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                if res_concat.returncode != 0:
-                    # Fallback re-encode concatenation
-                    cmd_concat_reencode = [
-                        "ffmpeg", "-y",
-                        "-f", "concat",
-                        "-safe", "0",
-                        "-i", concat_list_file,
-                        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                concat_stderr = (
+                    res_concat.stderr.decode("utf-8", errors="ignore").lower()
+                    if res_concat.stderr else ""
+                )
+                need_reencode = (
+                    res_concat.returncode != 0
+                    or "non monotonically increasing dts" in concat_stderr
+                )
+                if not need_reencode:
+                    from utils.ffmpeg_utils import verify_media_decodable
+                    dec_ok, _ = verify_media_decodable(final_video_path)
+                    need_reencode = not dec_ok
+                    if not need_reencode:
+                        is_concat_valid, concat_tel, _ = validate_final_video_file(
+                            final_video_path,
+                            expected_duration=total_duration
+                        )
+                        av_drift = float(concat_tel.get("av_sync_drift_seconds", 0.0) or 0.0)
+                        if not is_concat_valid or av_drift > 2.0:
+                            logger.warning(
+                                f"Stage 11 fast-copy concat failed integrity check "
+                                f"(valid={is_concat_valid}, duration={concat_tel.get('duration')}, "
+                                f"av_drift={av_drift:.3f}s); falling back to timestamp-healed re-encode."
+                            )
+                            need_reencode = True
+                if need_reencode:
+                    # Fallback CFR-normalized filtergraph concatenation (heals heterogeneous tbn/DTS across parts)
+                    from utils.ffmpeg_utils import probe_media_info
+                    raw_fps = float((probe_media_info(segment_video_paths[0]).get("video") or {}).get("fps") or 25.0)
+                    if abs(raw_fps - round(raw_fps)) < 0.03:
+                        cfr_fps = str(int(round(raw_fps)))
+                    elif abs(raw_fps - 29.97) < 0.03:
+                        cfr_fps = "30000/1001"
+                    elif abs(raw_fps - 23.976) < 0.03:
+                        cfr_fps = "24000/1001"
+                    else:
+                        cfr_fps = f"{raw_fps:.3f}"
+                    cmd_concat_reencode = [ffmpeg_exe, "-y"]
+                    for p_path in segment_video_paths:
+                        cmd_concat_reencode.extend(["-i", str(p_path)])
+                    filter_inputs = "".join(f"[{idx}:v:0][{idx}:a:0]" for idx in range(len(segment_video_paths)))
+                    filter_graph = (
+                        f"{filter_inputs}concat=n={len(segment_video_paths)}:v=1:a=1[cv][outa];"
+                        f"[cv]fps={cfr_fps}[outv]"
+                    )
+                    cmd_concat_reencode.extend([
+                        "-filter_complex", filter_graph,
+                        "-map", "[outv]",
+                        "-map", "[outa]",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
+                        "-fps_mode", "cfr",
                         "-c:a", "aac", "-b:a", "192k",
+                        "-movflags", "+faststart",
                         final_video_path
-                    ]
-                    subprocess.run(cmd_concat_reencode, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    ])
+                    res_reenc = subprocess.run(cmd_concat_reencode, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    if res_reenc.returncode != 0:
+                        reenc_err = (res_reenc.stderr.decode("utf-8", errors="ignore") if res_reenc.stderr else "")[-400:]
+                        logger.error(f"Stage 11 timestamp-healed re-encode failed (rc={res_reenc.returncode}): {reenc_err}")
+
+            # Release Wav2Lip model VRAM after lip-sync stage completion
+            try:
+                if hasattr(self.lipsync, "unload_model"):
+                    self.lipsync.unload_model()
+                device_manager.clear_memory("After Stage 10 Lip-Sync")
+            except Exception:
+                pass
 
             job.output_video_path = final_video_path
             db.session.commit()
@@ -1479,12 +1846,17 @@ class DubbingPipelineService:
                 }
             )
 
-            # Safe intermediate cleanup
-            self.cleanup_job_scratch(job_id=job.id, keep_final_artifacts=True)
+            # Safe intermediate cleanup (allow_current_job=True since we are concluding this job)
+            self.cleanup_job_scratch(job_id=job.id, keep_final_artifacts=True, allow_current_job=True)
             logger.info(f"Job {job_id} successfully reached COMPLETED in {elapsed_total:.2f}s.")
             return True
 
         except Exception as e:
+            if vt_executor is not None:
+                try:
+                    vt_executor.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
             elapsed_total = time.time() - t_start
             err_str = str(e)
             logger.exception(f"Pipeline execution aborted for Job {job_id}: {err_str}")
@@ -1505,32 +1877,118 @@ class DubbingPipelineService:
             except Exception as db_err:
                 logger.error(f"Failed to record failure status in DB for Job {job_id}: {db_err}")
 
+            # Safely clean up scratch artifacts for failed job while leaving final outputs/other jobs untouched
+            try:
+                self.cleanup_job_scratch(job_id=job.id, keep_final_artifacts=False, allow_current_job=True)
+            except Exception as cleanup_err:
+                logger.warning(f"Non-fatal scratch cleanup warning on failure for Job {job_id}: {cleanup_err}")
+
             return False
 
     # --------------------------------------------------------------------------
     # Isolated Working Directory Cleanup
     # --------------------------------------------------------------------------
 
-    def cleanup_job_scratch(self, job_id: str, keep_final_artifacts: bool = True) -> None:
+    @staticmethod
+    def _is_safe_job_id(job_id: str) -> bool:
+        """Validates job_id strictly so cleanup cannot escape temp roots or touch other jobs."""
+        if not job_id or not isinstance(job_id, str):
+            return False
+        clean = job_id.strip()
+        if not clean or clean in (".", ".."):
+            return False
+        if any(sep in clean for sep in ("/", "\\", "..", "\x00")):
+            return False
+        return all(ch.isalnum() or ch in ("-", "_") for ch in clean)
+
+    def cleanup_job_scratch(
+        self,
+        job_id: str,
+        keep_final_artifacts: bool = True,
+        allow_current_job: bool = False
+    ) -> bool:
         """
-        Safely cleans up intermediate temporary files for the specified job.
-        If keep_final_artifacts is True, preserves master aligned audio WAV and final MP4.
+        Safely cleans up intermediate temporary scratch files for the specified job only.
+        Handles primary ('temp/jobs/<job_id>'), TTS storage ('temp/tts_storage/<job_id>'),
+        and legacy ('temp/<job_id>') directories without ever touching other jobs or outputs/.
         """
-        job_temp_dir = Path("temp") / job_id
-        if not job_temp_dir.exists():
-            return
+        if not self._is_safe_job_id(job_id):
+            logger.warning(f"Rejected unsafe job_id in cleanup_job_scratch: '{job_id}'")
+            return False
+
+        if not allow_current_job:
+            try:
+                from services.job_worker import job_worker
+                if job_worker.is_job_active(job_id):
+                    logger.warning(
+                        f"Skipped cleanup_job_scratch for active running/queued job '{job_id}'."
+                    )
+                    return False
+            except Exception:
+                pass
+
+        temp_root = Path("temp").resolve()
+        primary_job_dir = (temp_root / "jobs" / job_id).resolve()
+        tts_storage_dir = (temp_root / "tts_storage" / job_id).resolve()
+        assembly_storage_dir = (temp_root / "assembly_storage" / job_id).resolve()
+        legacy_job_dir = (temp_root / job_id).resolve()
+
+        # Defense-in-depth containment verification
+        for candidate in (primary_job_dir, tts_storage_dir, assembly_storage_dir, legacy_job_dir):
+            try:
+                candidate.relative_to(temp_root)
+            except ValueError:
+                logger.error(f"Refusing cleanup outside temp root: {candidate}")
+                return False
 
         try:
             if keep_final_artifacts:
-                # Remove intermediate split WAVs or temporary frame folders
-                for item in job_temp_dir.iterdir():
-                    if item.name.startswith("extracted_audio_") or item.name.startswith("seg_"):
-                        if item.is_file():
-                            item.unlink(missing_ok=True)
-                        elif item.is_dir():
-                            shutil.rmtree(item, ignore_errors=True)
+                # 1. Clean heavy intermediate files inside temp/jobs/<job_id> while preserving aligned audio & telemetry
+                if primary_job_dir.exists() and primary_job_dir.is_dir():
+                    for rel_sub, prefixes in (
+                        ("original", ("processing_source_",)),
+                        ("audio", ("extracted_audio_",)),
+                        ("tts", ("seg_",)),
+                        ("lipsync", ("part_",)),
+                    ):
+                        sub_dir = primary_job_dir / rel_sub
+                        if sub_dir.exists() and sub_dir.is_dir():
+                            for item in sub_dir.iterdir():
+                                if any(item.name.startswith(px) for px in prefixes):
+                                    if item.is_file():
+                                        item.unlink(missing_ok=True)
+                                    elif item.is_dir():
+                                        shutil.rmtree(item, ignore_errors=True)
+
+                # 2. Clean per-chunk TTS storage and duplicate assembly_storage when canonical alignment WAV exists
+                if tts_storage_dir.exists() and tts_storage_dir.is_dir():
+                    shutil.rmtree(tts_storage_dir, ignore_errors=True)
+                canonical_aligned = primary_job_dir / "alignment" / "final_aligned_audio.wav"
+                if canonical_aligned.exists() and assembly_storage_dir.exists() and assembly_storage_dir.is_dir():
+                    shutil.rmtree(assembly_storage_dir, ignore_errors=True)
+
+                # 3. Clean legacy temp/<job_id>
+                if legacy_job_dir.exists() and legacy_job_dir.is_dir():
+                    for item in legacy_job_dir.iterdir():
+                        if item.name.startswith("extracted_audio_") or item.name.startswith("seg_"):
+                            if item.is_file():
+                                item.unlink(missing_ok=True)
+                            elif item.is_dir():
+                                shutil.rmtree(item, ignore_errors=True)
+                    try:
+                        if not any(legacy_job_dir.iterdir()):
+                            legacy_job_dir.rmdir()
+                    except Exception:
+                        pass
             else:
-                shutil.rmtree(job_temp_dir, ignore_errors=True)
-            logger.info(f"Scratch cleanup executed for Job {job_id}.")
+                for target_dir in (primary_job_dir, tts_storage_dir, assembly_storage_dir, legacy_job_dir):
+                    if target_dir.exists():
+                        shutil.rmtree(target_dir, ignore_errors=True)
+
+            logger.info(
+                f"Scratch cleanup executed for Job {job_id} (keep_final_artifacts={keep_final_artifacts})."
+            )
+            return True
         except Exception as e:
             logger.warning(f"Error during temporary cleanup for Job {job_id}: {e}")
+            return False

@@ -1,348 +1,383 @@
 {% extends "base.html" %}
 
-{% block title %}DubSync AI - Enterprise Video Dubbing & Neural Lip Synchronization{% endblock %}
+{% block title %}DubSync AI — Your Videos. Your Language. Your Voice.{% endblock %}
 
 {% block content %}
-<!-- Hero Section with Animated Video Background -->
-<section class="hero-section">
-    <!-- Animated Video Background Layer -->
-    <div class="hero-video-wrapper">
-        <video class="hero-bg-video" autoplay loop muted playsinline poster="{{ url_for('static', filename='images/logo.png') }}">
-            <source src="{{ url_for('static', filename='videos/hero-bg.mp4') }}" type="video/mp4">
-        </video>
-        <div class="hero-video-overlay"></div>
-        <canvas id="heroParticlesCanvas" class="hero-particles-canvas"></canvas>
-    </div>
-
-    <div class="container hero-content-container">
-        <div class="row align-items-center g-4 g-lg-5">
-            <!-- Left Column: Copy & Action -->
-            <div class="col-lg-6 text-center text-lg-start">
-                <div class="badge bg-primary bg-opacity-10 border border-primary border-opacity-25 text-gradient-primary px-3 py-2 rounded-pill mb-3 d-inline-flex align-items-center gap-2">
-                    <span class="spinner-grow spinner-grow-sm text-success" role="status" style="width: 8px; height: 8px;"></span>
-                    <i class="bi bi-stars"></i> Autonomous Multilingual AI Studio
-                </div>
-                <h1 class="display-5 fw-extrabold text-white mb-4 lh-sm">
-                    Autonomous <span class="text-gradient-primary">Video Dubbing</span> & Neural <span class="text-gradient-secondary">Lip Synchronization</span>
-                </h1>
-                <p class="lead text-muted-custom mb-4 mb-lg-5 fs-6 fs-md-5">
-                    Transform English videos into natural Hindi or Kannada speech with automated pause alignment, timing preservation, and realistic lip movements in one click.
-                </p>
-                <div class="d-flex flex-column flex-sm-row justify-content-center justify-content-lg-start gap-3 mb-4">
-                    <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom btn-lg d-flex align-items-center justify-content-center gap-2 shadow-sm">
-                        <i class="bi bi-play-circle-fill fs-5"></i> Launch SyncStudio
-                    </a>
-                    <a href="{{ url_for('main.about') }}" class="btn btn-secondary-custom btn-lg d-flex align-items-center justify-content-center gap-2">
-                        Explore Platform <i class="bi bi-arrow-right"></i>
-                    </a>
-                </div>
-
-                <!-- Floating Quick Metric Badges -->
-                <div class="d-flex flex-wrap align-items-center justify-content-center justify-content-lg-start gap-3 pt-2">
-                    <div class="d-flex align-items-center gap-2 text-muted-custom small">
-                        <i class="bi bi-check-circle-fill text-success"></i> Faster-Whisper ASR
-                    </div>
-                    <div class="d-flex align-items-center gap-2 text-muted-custom small">
-                        <i class="bi bi-check-circle-fill text-info"></i> NLLB-200 Neural NMT
-                    </div>
-                    <div class="d-flex align-items-center gap-2 text-muted-custom small">
-                        <i class="bi bi-check-circle-fill text-warning"></i> Wav2Lip PyTorch
-                    </div>
-                </div>
-            </div>
-            
-            <!-- Right Column: Interactive Animated SVG Illustration -->
-            <div class="col-lg-6">
-                <div class="hero-illustration">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
-                        <defs>
-                            <linearGradient id="circGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                                <stop offset="0%" stop-color="#22c55e" />
-                                <stop offset="50%" stop-color="#06b6d4" />
-                                <stop offset="100%" stop-color="#6366f1" />
-                            </linearGradient>
-                            <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-                                <feGaussianBlur stdDeviation="6" result="blur" />
-                                <feMerge>
-                                    <feMergeNode in="blur" />
-                                    <feMergeNode in="SourceGraphic" />
-                                </feMerge>
-                            </filter>
-                        </defs>
-
-                        <!-- Background Grid -->
-                        <g stroke="rgba(255, 255, 255, 0.05)" stroke-width="1">
-                            <line x1="50" y1="0" x2="50" y2="500" />
-                            <line x1="150" y1="0" x2="150" y2="500" />
-                            <line x1="250" y1="0" x2="250" y2="500" />
-                            <line x1="350" y1="0" x2="350" y2="500" />
-                            <line x1="450" y1="0" x2="450" y2="500" />
-                            <line x1="0" y1="100" x2="500" y2="100" />
-                            <line x1="0" y1="200" x2="500" y2="200" />
-                            <line x1="0" y1="300" x2="500" y2="300" />
-                            <line x1="0" y1="400" x2="500" y2="400" />
-                        </g>
-
-                        <!-- Animated Circuit Paths -->
-                        <path d="M 50 150 L 150 150 L 220 220 L 220 300 L 180 340 L 50 340" fill="none" stroke="url(#circGrad)" stroke-width="1.5" class="circuit-line" opacity="0.75" />
-                        <path d="M 450 350 L 350 350 L 280 280 L 280 200 L 320 160 L 450 160" fill="none" stroke="url(#circGrad)" stroke-width="1.5" class="circuit-line" opacity="0.75" />
-                        
-                        <circle cx="150" cy="150" r="4" fill="#06B6D4" />
-                        <circle cx="220" cy="220" r="4" fill="#6366F1" />
-                        <circle cx="280" cy="280" r="4" fill="#22C55E" />
-                        <circle cx="350" cy="350" r="4" fill="#06B6D4" />
-
-                        <!-- Face Mesh Representation -->
-                        <g transform="translate(100, 80)">
-                            <!-- Eye Area -->
-                            <path d="M 120 120 Q 140 105 160 120 Q 140 128 120 120 Z" fill="none" stroke="#06B6D4" stroke-width="1.5" filter="url(#glow)" />
-                            <circle cx="140" cy="118" r="3" fill="#22C55E" />
-
-                            <!-- Head Outline -->
-                            <path d="M 60 220 C 60 120, 100 60, 180 60 C 260 60, 280 120, 270 200 C 260 270, 200 320, 160 320 C 110 320, 60 280, 60 220 Z" 
-                                  fill="none" stroke="rgba(99, 102, 241, 0.3)" stroke-width="1" stroke-dasharray="4 4" />
-
-                            <!-- Facial Mesh Grid Lines -->
-                            <polygon points="180,60 140,118 190,120" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-                            <polygon points="180,60 190,120 220,110" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-                            <polygon points="140,118 120,170 190,180" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-                            <polygon points="190,120 190,180 230,170" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-                            
-                            <!-- Lip Synchronization Mesh (Highlighted Green) -->
-                            <polygon points="190,180 170,230 210,230" fill="rgba(34, 197, 94, 0.08)" stroke="#22C55E" stroke-width="1.5" filter="url(#glow)" />
-                            <polygon points="190,180 210,230 230,170" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-                            <polygon points="120,170 170,230 120,240" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-                            <polygon points="170,230 160,290 210,230" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-                            <polygon points="120,240 160,290 170,230" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-
-                            <!-- Stylized Lips (Lip-Sync Anchor) -->
-                            <path d="M 160 230 Q 190 215 220 230 Q 190 245 160 230 Z" fill="none" stroke="#22C55E" stroke-width="3" filter="url(#glow)" />
-                            <circle cx="160" cy="230" r="3" fill="#FFFFFF" />
-                            <circle cx="190" cy="222" r="3" fill="#FFFFFF" />
-                            <circle cx="220" cy="230" r="3" fill="#FFFFFF" />
-                            <circle cx="190" cy="238" r="3" fill="#FFFFFF" />
-                        </g>
-
-                        <!-- Audio Soundwave (Speech) -->
-                        <g transform="translate(100, 390)">
-                            <path d="M 0 30 Q 30 0, 60 30 T 120 30 T 180 30 T 240 30 T 300 30" fill="none" stroke="url(#circGrad)" stroke-width="2.5" filter="url(#glow)" opacity="0.9" />
-                            <path d="M 0 30 Q 40 50, 80 30 T 160 30 T 240 30 T 300 30" fill="none" stroke="#22C55E" stroke-width="1.2" opacity="0.6" />
-                        </g>
-
-                        <!-- Floating Language Badges -->
-                        <g transform="translate(340, 110)">
-                            <circle cx="25" cy="25" r="25" fill="#1E2323" stroke="rgba(255,255,255,0.2)" stroke-width="1.5" />
-                            <polygon points="20,15 36,25 20,35" fill="#06B6D4" />
-                        </g>
-                        <g transform="translate(60, 270)">
-                            <circle cx="25" cy="25" r="25" fill="#1E2323" stroke="rgba(255,255,255,0.2)" stroke-width="1.5" />
-                            <text x="25" y="32" font-family="'Outfit', sans-serif" font-size="16" font-weight="bold" fill="#22C55E" text-anchor="middle">EN</text>
-                            <text x="25" y="32" font-family="'Outfit', sans-serif" font-size="10" fill="#06B6D4" text-anchor="middle" transform="translate(10, 5)">अ/ಕ</text>
-                        </g>
-                    </svg>
-                </div>
-            </div>
+<!-- Hero Section -->
+<section class="ds-hero">
+  <div class="container">
+    <div class="row align-items-center g-4 g-lg-5">
+      <div class="col-lg-6 text-center text-lg-start">
+        <div class="ds-eyebrow mb-3">
+          <i class="bi bi-soundwave" aria-hidden="true"></i>
+          <span>Automated Video Dubbing Platform</span>
         </div>
+
+        <h1 class="hero-main-title mb-3">
+          Your Videos. Your Language. <span class="brand-accent-text">Your Voice.</span>
+        </h1>
+
+        <p class="hero-description mb-4 mx-auto mx-lg-0">
+          DubSync AI converts spoken English videos into clear, synchronized Hindi and Kannada videos—preserving speaker flow, natural pauses, and lip alignment so creators and educators can reach regional audiences effortlessly.
+        </p>
+
+        <div class="d-flex flex-column flex-sm-row justify-content-center justify-content-lg-start gap-3 mb-4">
+          <a
+            href="{{ url_for('dubbing.upload_page') }}"
+            class="btn btn-primary-custom btn-lg touch-target-btn"
+          >
+            <i class="bi bi-play-circle-fill" aria-hidden="true"></i>
+            <span>Start Dubbing</span>
+          </a>
+          {% if current_user.is_authenticated %}
+          <a
+            href="{{ url_for('auth.dashboard') }}"
+            class="btn btn-secondary-custom btn-lg touch-target-btn"
+          >
+            <i class="bi bi-grid-1x2" aria-hidden="true"></i>
+            <span>Open Dashboard</span>
+          </a>
+          {% else %}
+          <a
+            href="{{ url_for('auth.register') }}"
+            class="btn btn-secondary-custom btn-lg touch-target-btn"
+          >
+            <span>Get Started</span>
+            <i class="bi bi-arrow-right" aria-hidden="true"></i>
+          </a>
+          {% endif %}
+        </div>
+
+        <div class="d-flex flex-wrap align-items-center justify-content-center justify-content-lg-start gap-3">
+          <span class="ds-trust-chip">
+            <i class="bi bi-check-circle-fill brand-accent-text" aria-hidden="true"></i>
+            MP4, MOV, WebM &amp; MKV
+          </span>
+          <span class="ds-trust-chip">
+            <i class="bi bi-check-circle-fill brand-accent-text" aria-hidden="true"></i>
+            Up to {{ max_upload_label|default('1 GB') }} uploads
+          </span>
+          <span class="ds-trust-chip">
+            <i class="bi bi-check-circle-fill brand-accent-text" aria-hidden="true"></i>
+            Up to {{ max_duration_minutes|default(25) }} minutes
+          </span>
+        </div>
+      </div>
+
+      <!-- Product Workflow Preview -->
+      <div class="col-lg-6">
+        <div class="ds-workflow-card">
+          <div class="d-flex align-items-center justify-content-between pb-3 mb-3 border-bottom" style="border-color: var(--border-color) !important;">
+            <div class="d-flex align-items-center gap-2">
+              <img
+                src="{{ url_for('static', filename='images/logo.svg') }}"
+                alt="DubSync AI"
+                width="28"
+                height="28"
+              />
+              <div>
+                <div class="fw-bold small">DubSync Studio Workflow</div>
+                <div class="text-muted-custom x-small">End-to-end automated video localization</div>
+              </div>
+            </div>
+            <span class="badge-status-ready">MP4 Export Ready</span>
+          </div>
+
+          <div class="ds-workflow-node mb-3">
+            <div class="d-flex align-items-center justify-content-between mb-2">
+              <span class="x-small fw-semibold text-uppercase text-muted-custom">1. Source Input</span>
+              <span class="badge ds-badge-primary small">English Speech</span>
+            </div>
+            <div class="d-flex align-items-center gap-3">
+              <div class="sample-thumbnail">
+                <i class="bi bi-camera-video-fill brand-accent-text" aria-hidden="true"></i>
+              </div>
+              <div class="flex-grow-1">
+                <div class="fw-semibold small">Upload Video File or Link</div>
+                <div class="text-muted-custom x-small">American, British &amp; Indian English accent support</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ds-workflow-node mb-3">
+            <div class="d-flex align-items-center justify-content-between mb-2">
+              <span class="x-small fw-semibold text-uppercase text-muted-custom">2. Dubbing &amp; Synchronization</span>
+              <span class="x-small fw-semibold brand-accent-text">Speaker &amp; Pause Aware</span>
+            </div>
+            <div class="row g-2">
+              <div class="col-6">
+                <div class="surface-card p-2 rounded-3 h-100">
+                  <div class="fw-bold small">Hindi</div>
+                  <div class="brand-accent-text fw-semibold small">हिंदी Dubbing</div>
+                </div>
+              </div>
+              <div class="col-6">
+                <div class="surface-card p-2 rounded-3 h-100">
+                  <div class="fw-bold small">Kannada</div>
+                  <div class="brand-accent-text fw-semibold small">ಕನ್ನಡ Dubbing</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ds-workflow-node">
+            <div class="d-flex align-items-center justify-content-between">
+              <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-play-btn-fill brand-accent-text fs-5" aria-hidden="true"></i>
+                <div>
+                  <div class="fw-semibold small">Synchronized Preview &amp; Download</div>
+                  <div class="text-muted-custom x-small">Compare original audio side by side and download MP4</div>
+                </div>
+              </div>
+              <i class="bi bi-download brand-accent-text fs-5" aria-hidden="true"></i>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
+  </div>
 </section>
 
 <!-- Features Section -->
-<section class="py-5" id="features" style="position: relative;">
-    <div class="container py-4 py-md-5">
-        <div class="text-center max-w-3xl mx-auto mb-5">
-            <h2 class="h1 mb-3 text-white">Engineered for <span class="text-gradient-secondary">Precision</span></h2>
-            <p class="text-muted-custom">
-                A production-grade pipeline combining neural ASR, neural translation, audio pause synthesis, and lip-sync alignment.
-            </p>
-        </div>
-        
-        <div class="row g-4 mt-2">
-            <!-- Feature 1 -->
-            <div class="col-lg-4 col-md-6">
-                <div class="glass-card h-100">
-                    <div class="feature-icon-wrapper">
-                        <i class="bi bi-mic-fill"></i>
-                    </div>
-                    <h4 class="text-white h5 mb-3">Universal Speech Recognition</h4>
-                    <p class="text-muted-custom mb-0">
-                        Automatically recognizes English speech across any global accent with accurate word timestamps using Faster-Whisper.
-                    </p>
-                </div>
-            </div>
-            
-            <!-- Feature 2 -->
-            <div class="col-lg-4 col-md-6">
-                <div class="glass-card h-100">
-                    <div class="feature-icon-wrapper">
-                        <i class="bi bi-translate"></i>
-                    </div>
-                    <h4 class="text-white h5 mb-3">Neural AI Translation</h4>
-                    <p class="text-muted-custom mb-0">
-                        Translates transcripts into fluent, context-aware Hindi or Kannada with high semantic accuracy via NLLB-200.
-                    </p>
-                </div>
-            </div>
-            
-            <!-- Feature 3 -->
-            <div class="col-lg-4 col-md-6">
-                <div class="glass-card h-100">
-                    <div class="feature-icon-wrapper">
-                        <i class="bi bi-hourglass-split"></i>
-                    </div>
-                    <h4 class="text-white h5 mb-3">Pause Alignment & VAD</h4>
-                    <p class="text-muted-custom mb-0">
-                        Detects speaker pause cadence and dynamically adjusts translated audio duration to preserve conversational timing.
-                    </p>
-                </div>
-            </div>
-            
-            <!-- Feature 4 -->
-            <div class="col-lg-4 col-md-6">
-                <div class="glass-card h-100">
-                    <div class="feature-icon-wrapper">
-                        <i class="bi bi-soundwave"></i>
-                    </div>
-                    <h4 class="text-white h5 mb-3">Text-to-Speech Synthesis</h4>
-                    <p class="text-muted-custom mb-0">
-                        Synthesizes natural, human-like target language speech in 16kHz mono WAV format for clean audio mixing.
-                    </p>
-                </div>
-            </div>
-            
-            <!-- Feature 5 -->
-            <div class="col-lg-4 col-md-6">
-                <div class="glass-card h-100">
-                    <div class="feature-icon-wrapper">
-                        <i class="bi bi-person-video"></i>
-                    </div>
-                    <h4 class="text-white h5 mb-3">Neural Lip Synchronization</h4>
-                    <p class="text-muted-custom mb-0">
-                        Synchronizes speaker lip movements with dubbed audio track using advanced generative lip-sync models (Wav2Lip).
-                    </p>
-                </div>
-            </div>
-            
-            <!-- Feature 6 -->
-            <div class="col-lg-4 col-md-6">
-                <div class="glass-card h-100">
-                    <div class="feature-icon-wrapper">
-                        <i class="bi bi-file-earmark-play-fill"></i>
-                    </div>
-                    <h4 class="text-white h5 mb-3">High-Def Video Multiplexing</h4>
-                    <p class="text-muted-custom mb-0">
-                        Integrates audio and video streams using FFmpeg with automatic 10-minute segmentation for long-form content.
-                    </p>
-                </div>
-            </div>
-        </div>
+<section class="py-5" id="features">
+  <div class="container py-2">
+    <div class="text-center mx-auto mb-5" style="max-width: 680px;">
+      <div class="ds-eyebrow mb-2">Features</div>
+      <h2 class="h2 fw-bold mb-2">Everything Needed for Clean Multilingual Dubbing</h2>
+      <p class="text-muted-custom mb-0">
+        Designed to take spoken English videos smoothly from upload to synchronized Hindi and Kannada output without complex timeline editing.
+      </p>
     </div>
+
+    <div class="row g-4">
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="ds-feature-card">
+          <div class="feature-icon-wrapper">
+            <i class="bi bi-translate" aria-hidden="true"></i>
+          </div>
+          <h3 class="h6 fw-bold mb-2">Hindi &amp; Kannada Dubbing</h3>
+          <p class="small text-muted-custom mb-0">
+            Convert English videos directly into natural Hindi and Kannada audio tracks ready for regional viewers.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="ds-feature-card">
+          <div class="feature-icon-wrapper">
+            <i class="bi bi-mic-fill" aria-hidden="true"></i>
+          </div>
+          <h3 class="h6 fw-bold mb-2">Multiple English Accents</h3>
+          <p class="small text-muted-custom mb-0">
+            Supports American, British, and Indian English speech with automatic accent detection or manual selection.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="ds-feature-card">
+          <div class="feature-icon-wrapper">
+            <i class="bi bi-file-earmark-text" aria-hidden="true"></i>
+          </div>
+          <h3 class="h6 fw-bold mb-2">Automatic Speech Recognition</h3>
+          <p class="small text-muted-custom mb-0">
+            Extracts spoken dialogue and timing cues accurately from your source video before translation begins.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="ds-feature-card">
+          <div class="feature-icon-wrapper">
+            <i class="bi bi-volume-up-fill" aria-hidden="true"></i>
+          </div>
+          <h3 class="h6 fw-bold mb-2">Natural Speech Generation</h3>
+          <p class="small text-muted-custom mb-0">
+            Synthesizes clear, expressive Hindi and Kannada speech suited for tutorials, lectures, and product demos.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="ds-feature-card">
+          <div class="feature-icon-wrapper">
+            <i class="bi bi-people-fill" aria-hidden="true"></i>
+          </div>
+          <h3 class="h6 fw-bold mb-2">Speaker-Aware Dubbing</h3>
+          <p class="small text-muted-custom mb-0">
+            Assigns distinct, consistent voices across detected speakers throughout multi-speaker videos where supported.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="ds-feature-card">
+          <div class="feature-icon-wrapper">
+            <i class="bi bi-stopwatch-fill" aria-hidden="true"></i>
+          </div>
+          <h3 class="h6 fw-bold mb-2">Pause-Aware Audio Alignment</h3>
+          <p class="small text-muted-custom mb-0">
+            Preserves natural pauses and background ambience so translated dialogue fits cleanly inside the video pace.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="ds-feature-card">
+          <div class="feature-icon-wrapper">
+            <i class="bi bi-person-video2" aria-hidden="true"></i>
+          </div>
+          <h3 class="h6 fw-bold mb-2">Automatic Lip-Sync</h3>
+          <p class="small text-muted-custom mb-0">
+            Aligns facial lip movements on active speakers with the newly generated dubbed speech track.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="ds-feature-card">
+          <div class="feature-icon-wrapper">
+            <i class="bi bi-cloud-arrow-down-fill" aria-hidden="true"></i>
+          </div>
+          <h3 class="h6 fw-bold mb-2">Preview &amp; MP4 Download</h3>
+          <p class="small text-muted-custom mb-0">
+            Watch the dubbed result side by side with the original video and download ready-to-share MP4 files.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
 </section>
 
-<!-- 3-Step Dubbing Workflow Section -->
-<section class="py-5" id="workflow" style="position: relative;">
-    <div class="container py-4">
-        <div class="text-center max-w-3xl mx-auto mb-5">
-            <div class="badge bg-info bg-opacity-10 border border-info border-opacity-25 text-gradient-secondary px-3 py-2 rounded-pill mb-3">
-                <i class="bi bi-diagram-3 me-1"></i> Simple Workflow
-            </div>
-            <h2 class="h1 mb-3 text-white">How <span class="text-gradient-primary">DubSync AI</span> Works</h2>
-            <p class="text-muted-custom">
-                Full end-to-end automated speech localization and neural lip movement synthesis in three clear steps.
-            </p>
-        </div>
-
-        <div class="row g-4 text-center">
-            <!-- Step 1 -->
-            <div class="col-lg-4">
-                <div class="glass-card p-4 h-100 position-relative">
-                    <div class="badge bg-primary rounded-circle p-3 mb-3 d-inline-flex align-items-center justify-content-center" style="width: 54px; height: 54px; font-size: 1.25rem;">
-                        1
-                    </div>
-                    <h4 class="text-white h5 mb-2">Upload English Video</h4>
-                    <p class="text-muted-custom small mb-0">
-                        Upload your MP4, WebM, or MOV video. Faster-Whisper automatically recognizes speech across American, British, and Indian English accents.
-                    </p>
-                </div>
-            </div>
-
-            <!-- Step 2 -->
-            <div class="col-lg-4">
-                <div class="glass-card p-4 h-100 position-relative">
-                    <div class="badge bg-info rounded-circle p-3 mb-3 d-inline-flex align-items-center justify-content-center" style="width: 54px; height: 54px; font-size: 1.25rem;">
-                        2
-                    </div>
-                    <h4 class="text-white h5 mb-2">Dubbing & Lip-Sync Pipeline</h4>
-                    <p class="text-muted-custom small mb-0">
-                        NLLB-200 translates to Hindi or Kannada, WebRTC VAD aligns natural pauses, and real neural Wav2Lip synchronizes facial lip movements.
-                    </p>
-                </div>
-            </div>
-
-            <!-- Step 3 -->
-            <div class="col-lg-4">
-                <div class="glass-card p-4 h-100 position-relative">
-                    <div class="badge bg-success rounded-circle p-3 mb-3 d-inline-flex align-items-center justify-content-center" style="width: 54px; height: 54px; font-size: 1.25rem;">
-                        3
-                    </div>
-                    <h4 class="text-white h5 mb-2">Preview & Download</h4>
-                    <p class="text-muted-custom small mb-0">
-                        Independently validated MP4 output is rendered for in-browser playback and high-definition direct download.
-                    </p>
-                </div>
-            </div>
-        </div>
+<!-- How It Works Section -->
+<section class="py-5 border-top border-bottom" id="how-it-works" style="border-color: var(--border-color) !important; background-color: var(--surface-inset);">
+  <div class="container py-2">
+    <div class="text-center mx-auto mb-5" style="max-width: 640px;">
+      <div class="ds-eyebrow mb-2">How It Works</div>
+      <h2 class="h2 fw-bold mb-2">Four Straightforward Steps</h2>
+      <p class="text-muted-custom mb-0">
+        Go from an English video file to a localized Hindi or Kannada MP4 without manual audio editing.
+      </p>
     </div>
+
+    <div class="row g-4">
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="glass-card h-100">
+          <div class="ds-step-num mb-3">1</div>
+          <h3 class="h6 fw-bold mb-2">Upload your video</h3>
+          <p class="small text-muted-custom mb-0">
+            Drag and drop an English MP4, MOV, WebM, or MKV file (up to {{ max_upload_label|default('1 GB') }} and {{ max_duration_minutes|default(25) }} minutes) or paste a supported link.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="glass-card h-100">
+          <div class="ds-step-num mb-3">2</div>
+          <h3 class="h6 fw-bold mb-2">Select the target language</h3>
+          <p class="small text-muted-custom mb-0">
+            Choose Hindi or Kannada output, confirm the speaker's English accent, and pick your preferred video quality profile.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="glass-card h-100">
+          <div class="ds-step-num mb-3">3</div>
+          <h3 class="h6 fw-bold mb-2">Process your video</h3>
+          <p class="small text-muted-custom mb-0">
+            Track live backend progress as speech is transcribed, translated, synthesized, pause-aligned, and synchronized.
+          </p>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-lg-3">
+        <div class="glass-card h-100">
+          <div class="ds-step-num mb-3">4</div>
+          <h3 class="h6 fw-bold mb-2">Preview and download</h3>
+          <p class="small text-muted-custom mb-0">
+            Review the finished video directly in your browser, compare with the original upload, and download your MP4 securely.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
 </section>
 
 <!-- Supported Languages Section -->
-<section class="py-4" id="languages">
-    <div class="container">
-        <div class="glass-card p-4 p-md-5">
-            <div class="row align-items-center g-4">
-                <div class="col-lg-5">
-                    <span class="badge bg-primary bg-opacity-10 border border-primary border-opacity-20 text-gradient-primary px-3 py-2 rounded-pill mb-2">
-                        <i class="bi bi-globe me-1"></i> Multilingual Gating
-                    </span>
-                    <h3 class="text-white mb-2">Supported Language Matrix</h3>
-                    <p class="text-muted-custom small mb-0">
-                        DubSync AI enforces strict language validation to maintain natural, high-fidelity dubbing and lip alignment.
-                    </p>
-                </div>
-                <div class="col-lg-7">
-                    <div class="row g-3">
-                        <div class="col-sm-6">
-                            <div class="p-3 rounded border border-light border-opacity-10" style="background: rgba(255,255,255,0.02);">
-                                <span class="badge bg-primary mb-2">Source Language</span>
-                                <h6 class="text-white mb-1">English Only</h6>
-                                <p class="text-white-50 small mb-0" style="font-size: 11px;">American, British, & Indian English accents</p>
-                            </div>
-                        </div>
-                        <div class="col-sm-6">
-                            <div class="p-3 rounded border border-light border-opacity-10" style="background: rgba(255,255,255,0.02);">
-                                <span class="badge bg-success mb-2">Target Languages</span>
-                                <h6 class="text-white mb-1">Hindi (हिंदी) & Kannada (ಕನ್ನಡ)</h6>
-                                <p class="text-white-50 small mb-0" style="font-size: 11px;">NLLB-200 NMT + Native TTS Synthesis</p>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
+<section class="py-5" id="languages">
+  <div class="container py-2">
+    <div class="glass-card p-4 p-md-5">
+      <div class="row align-items-center g-4">
+        <div class="col-lg-5">
+          <div class="ds-eyebrow mb-2">Supported Languages</div>
+          <h2 class="h3 fw-bold mb-2">Focused English to Regional Language Localization</h2>
+          <p class="text-muted-custom small mb-3">
+            Built around clear English comprehension and high-clarity Indian language dubbing output.
+          </p>
+          <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom btn-sm">
+            Try Video Dubbing
+            <i class="bi bi-arrow-right ms-1" aria-hidden="true"></i>
+          </a>
         </div>
+
+        <div class="col-lg-7">
+          <div class="row g-3">
+            <div class="col-sm-6">
+              <div class="surface-inset p-4 h-100">
+                <span class="badge ds-badge-primary mb-2">Source Audio</span>
+                <h3 class="h5 fw-bold mb-2">English</h3>
+                <ul class="list-unstyled small text-muted-custom mb-0">
+                  <li class="mb-1"><i class="bi bi-check2 brand-accent-text me-2" aria-hidden="true"></i>American English</li>
+                  <li class="mb-1"><i class="bi bi-check2 brand-accent-text me-2" aria-hidden="true"></i>British English</li>
+                  <li><i class="bi bi-check2 brand-accent-text me-2" aria-hidden="true"></i>Indian English</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="col-sm-6">
+              <div class="surface-inset p-4 h-100">
+                <span class="badge-status-ready mb-2">Dubbed Output</span>
+                <h3 class="h5 fw-bold mb-2">Hindi &amp; Kannada</h3>
+                <div class="d-flex flex-column gap-2">
+                  <div class="surface-card p-2 px-3 rounded-3 d-flex align-items-center justify-content-between">
+                    <span class="fw-semibold small">Hindi</span>
+                    <span class="brand-accent-text fw-bold">हिंदी</span>
+                  </div>
+                  <div class="surface-card p-2 px-3 rounded-3 d-flex align-items-center justify-content-between">
+                    <span class="fw-semibold small">Kannada</span>
+                    <span class="brand-accent-text fw-bold">ಕನ್ನಡ</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
+  </div>
 </section>
 
-<!-- Call to Action Section -->
-<section class="cta-section">
-    <div class="container">
-        <div class="cta-glass-box">
-            <h2 class="text-white mb-3 h1">Ready to Localize Your Videos?</h2>
-            <p class="text-muted-custom mb-4 mb-md-5 mx-auto" style="max-width: 600px;">
-                Upload your video file or paste a video URL to generate perfectly synchronized Hindi or Kannada dubbed content.
-            </p>
-            <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom btn-lg d-inline-flex align-items-center gap-2">
-                Start Dubbing <i class="bi bi-arrow-right-short" style="font-size: 24px;"></i>
-            </a>
-        </div>
+<!-- Bottom Call to Action -->
+<section class="pb-5">
+  <div class="container">
+    <div class="ds-cta-dark text-center">
+      <h2 class="h2 fw-bold mb-3">Ready to Dub Your Next Video?</h2>
+      <p class="mb-4 mx-auto" style="max-width: 560px;">
+        Upload an English video, choose Hindi or Kannada, and track your video from processing through browser preview and download.
+      </p>
+      <div class="d-flex flex-column flex-sm-row justify-content-center gap-3">
+        <a href="{{ url_for('dubbing.upload_page') }}" class="btn btn-primary-custom btn-lg">
+          <i class="bi bi-play-circle-fill" aria-hidden="true"></i>
+          <span>Start Dubbing</span>
+        </a>
+        {% if not current_user.is_authenticated %}
+        <a href="{{ url_for('auth.register') }}" class="btn btn-secondary-custom btn-lg">
+          Create Account
+        </a>
+        {% endif %}
+      </div>
     </div>
+  </div>
 </section>
 {% endblock %}

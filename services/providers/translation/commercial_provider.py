@@ -93,7 +93,36 @@ class CommercialTranslationProvider(BaseTranslationProvider):
             )
             return None, None
 
-    def translate_text(self, text: str, target_lang: str = "hi") -> str:
+    TARGET_LANGUAGE_TOKENS = {
+        "hi": "",
+        "kn": ">>kan<< ",
+    }
+
+    def prepare_source_input(self, clean_english_text: str, target_lang: str) -> str:
+        """
+        Prepares pure English input for OPUS-MT without injecting Indic script mid-sentence.
+        For Kannada with Helsinki-NLP/opus-mt-en-dra, prepends the required `>>kan<< ` token.
+        """
+        norm_lang = "hi" if str(target_lang).lower().startswith("hi") else "kn"
+        token = self.TARGET_LANGUAGE_TOKENS.get(norm_lang, "")
+        return f"{token}{clean_english_text.strip()}"
+
+    def offload_to_cpu(self) -> None:
+        """Offloads cached OPUS-MT models from GPU VRAM back to CPU between stages."""
+        for lang, (_, model) in self._models.items():
+            try:
+                if model is not None and hasattr(model, "to"):
+                    model.to("cpu")
+            except Exception as exc:
+                logger.debug(f"[COMMERCIAL_TRANSLATION] CPU offload note for {lang}: {exc}")
+        device_manager.clear_memory("CommercialTranslationProvider.offload_to_cpu")
+
+    def unload_model(self) -> None:
+        """Releases OPUS-MT models from active memory/VRAM."""
+        self.offload_to_cpu()
+        self._models.clear()
+
+    def translate_text(self, text: str, target_lang: str = "hi", user_id: Optional[int] = None) -> str:
         self.enforce_license_compliance()
         if not text or not text.strip():
             return ""
@@ -101,25 +130,35 @@ class CommercialTranslationProvider(BaseTranslationProvider):
         norm_lang = "hi" if target_lang.startswith("hi") else "kn"
         cleaned_text = text.strip()
 
-        # Step 1: Check Custom Dictionary substitutions
-        normalized_text = custom_dictionary_service.apply_dictionary(cleaned_text, target_language=norm_lang)
+        # Step 1: Keep NMT input 100% pure English with target language routing token (e.g. >>kan<< for Kannada)
+        nmt_input_text = self.prepare_source_input(cleaned_text, norm_lang)
 
-        # Step 2: Neural Translation via cleared model
+        # Step 2: Neural Translation via commercially cleared OPUS-MT model
         tokenizer, model = self._get_model_and_tokenizer(norm_lang)
         if tokenizer is not None and model is not None:
             try:
-                inputs = tokenizer(normalized_text, return_tensors="pt", truncation=True, max_length=self.max_length)
+                inputs = tokenizer(nmt_input_text, return_tensors="pt", truncation=True, max_length=self.max_length)
                 if self.device != "cpu":
+                    if next(model.parameters()).device.type == "cpu":
+                        model.to(self.device)
                     inputs = {k: v.to(self.device) for k, v in inputs.items()}
                 with torch.inference_mode():
                     generated = model.generate(**inputs, max_length=self.max_length)
-                res = tokenizer.batch_decode(generated, skip_special_tokens=True)[0]
-                return res.strip()
+                res = tokenizer.batch_decode(generated, skip_special_tokens=True)[0].strip()
+                # Step 3: Post-translation glossary enforcement preserving pure English source
+                final_res, _ = custom_dictionary_service.enforce_glossary_on_translation(
+                    source_text=cleaned_text,
+                    translated_text=res,
+                    target_language=norm_lang,
+                    user_id=user_id,
+                )
+                return final_res.strip()
             except Exception as e:
                 logger.error(f"[COMMERCIAL_TRANSLATION] Neural inference failed: {e}")
 
-        # Fallback to high-quality term-preserved translation
-        return normalized_text
+        # Fallback when OPUS-MT checkpoint is unavailable locally: apply term-preserving fallback
+        fallback_text = custom_dictionary_service.apply_dictionary(cleaned_text, target_language=norm_lang, user_id=user_id)
+        return fallback_text
 
     def translate_segments(
         self,

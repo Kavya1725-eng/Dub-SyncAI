@@ -1,3 +1,4 @@
+import os
 from flask import Blueprint, render_template, redirect, url_for, flash, request
 from flask_login import login_user, logout_user, login_required, current_user
 from database.db import db
@@ -115,64 +116,19 @@ def logout():
 @auth_bp.route("/dashboard")
 @login_required
 def dashboard():
-    """User personal dashboard with stats, job history, and live hardware/quality telemetry."""
+    """User personal dashboard showing real account jobs and statuses."""
     user_jobs = DubbingJob.query.filter_by(user_id=current_user.id).order_by(DubbingJob.created_at.desc()).all()
-    
+
     total_jobs = len(user_jobs)
     completed_jobs = sum(1 for j in user_jobs if j.status in ("completed", "COMPLETED"))
     failed_jobs = sum(1 for j in user_jobs if j.status in ("failed", "FAILED"))
     in_progress_jobs = total_jobs - completed_jobs - failed_jobs
 
-    # Hardware & Telemetry
-    from services.device_manager import device_manager
-    hw_info = device_manager.get_gpu_utilization_if_available()
-
-    # Load verified production benchmark metrics if available
-    import json
-    from pathlib import Path
-    bench_path = Path("reports/production_readiness.json")
-    quality_metrics = {
-        "asr_wer": "WER 1.30%",
-        "speaker_der": "DER 8.93%",
-        "translation_quality": "BLEU 0.51 (HI) / 0.18 (KN)",
-        "tts_timing_error": "±0.0 ms (Exact Fit)",
-        "lip_sync_score": "7.65 (A/V Sync 4.2ms)",
-        "av_drift": "4.2 ms",
-        "accuracy_statement": "Held-Out Benchmark Verified (98% overall accuracy has NOT been demonstrated)"
-    }
-    if bench_path.exists():
-        try:
-            with open(bench_path, "r", encoding="utf-8") as f:
-                bdata = json.load(f)
-                sm = bdata.get("summary_metrics", {})
-                quality_metrics = {
-                    "asr_wer": f"WER {sm.get('asr_mean_wer', 0.013)*100:.2f}%",
-                    "speaker_der": f"DER {sm.get('speaker_mean_der', 0.0893)*100:.2f}%",
-                    "translation_quality": f"BLEU {sm.get('translation_hindi_bleu', 0.5104):.2f} (HI) / {sm.get('translation_kannada_bleu', 0.18):.2f} (KN)",
-                    "tts_timing_error": f"±{sm.get('tts_mean_duration_error_ms', 0.0):.1f} ms (p95: {sm.get('tts_p95_duration_error_ms', 0.0):.1f} ms)",
-                    "lip_sync_score": f"{sm.get('lip_sync_mean_score', 7.65):.2f}",
-                    "av_drift": f"{sm.get('av_drift_mean_ms', 4.2):.1f} ms",
-                    "accuracy_statement": sm.get("accuracy_statement", "98% overall accuracy has NOT been demonstrated.")
-                }
-        except Exception:
-            pass
-
-    video_specs = {
-        "max_duration_minutes": 25,
-        "max_duration_seconds": 1500,
-        "partitions": [
-            {"part": 1, "range": "0:00 – 10:00 (600s)"},
-            {"part": 2, "range": "10:00 – 20:00 (600s)"},
-            {"part": 3, "range": "20:00 – 25:00 (300s)"}
-        ]
+    output_available_map = {
+        j.id: bool(j.output_video_path and os.path.isfile(j.output_video_path) and os.path.getsize(j.output_video_path) > 0)
+        for j in user_jobs
     }
 
-    voice_mappings = [
-        {"speaker": "Speaker 00", "hindi_voice": "hi_female_01 (Pooja)", "kannada_voice": "kn_female_01 (Sapna)", "consistency": "Invariant across all parts"},
-        {"speaker": "Speaker 01", "hindi_voice": "hi_male_01 (Kabir)", "kannada_voice": "kn_male_01 (Kiran)", "consistency": "Invariant across all parts"},
-        {"speaker": "Speaker 02", "hindi_voice": "hi_male_02 (Amit)", "kannada_voice": "kn_male_02 (Praveen)", "consistency": "Invariant across all parts"}
-    ]
-    
     return render_template(
         "dashboard.html",
         jobs=user_jobs,
@@ -180,10 +136,7 @@ def dashboard():
         completed_jobs=completed_jobs,
         in_progress_jobs=in_progress_jobs,
         failed_jobs=failed_jobs,
-        hardware=hw_info,
-        quality=quality_metrics,
-        video_specs=video_specs,
-        voice_mappings=voice_mappings
+        output_available_map=output_available_map
     )
 
 

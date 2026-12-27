@@ -70,9 +70,9 @@ class DubbingJob(db.Model):
     processing_metadata_json = db.Column(db.Text, nullable=True)
 
     # Timestamps
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), index=True)
-    updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
-    completed_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+    updated_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    completed_at = db.Column(db.DateTime(timezone=True), nullable=True)
 
     # Step Logs Relationship
     logs = db.relationship("JobStepLog", backref="job", lazy="dynamic", cascade="all, delete-orphan", order_by="JobStepLog.timestamp.asc()")
@@ -187,7 +187,7 @@ class JobStepLog(db.Model):
     step_name = db.Column(db.String(100), nullable=False)
     status = db.Column(db.String(50), default="in_progress")  # 'started', 'completed', 'failed'
     message = db.Column(db.Text, nullable=True)
-    timestamp = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    timestamp = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self) -> dict:
         return {

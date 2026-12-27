@@ -87,13 +87,16 @@ def make_test_wav(filepath: str, duration: float = 1.0, sample_rate: int = 16000
 
 
 def make_test_mp4(filepath: str, duration: float = 1.0, fps: float = 25.0) -> str:
-    """Creates a valid synthetic MP4 video file with an audio track using FFmpeg."""
+    """Creates a valid synthetic MP4 video file with an audio track using verified FFmpeg."""
     Path(filepath).parent.mkdir(parents=True, exist_ok=True)
     temp_wav = str(Path(filepath).with_suffix(".tmp.wav"))
     make_test_wav(temp_wav, duration=duration, sample_rate=16000, channels=1)
 
+    from utils.ffmpeg_utils import get_ffmpeg_executable
+    ffmpeg_exe = get_ffmpeg_executable()
+
     cmd = [
-        "ffmpeg", "-y",
+        ffmpeg_exe, "-y",
         "-f", "lavfi", "-i", f"color=c=blue:s=160x120:d={duration}:r={fps}",
         "-i", temp_wav,
         "-c:v", "libx264", "-pix_fmt", "yuv420p",
@@ -104,7 +107,7 @@ def make_test_mp4(filepath: str, duration: float = 1.0, fps: float = 25.0) -> st
     res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if not os.path.exists(filepath) or os.path.getsize(filepath) < 100:
         cmd2 = [
-            "ffmpeg", "-y",
+            ffmpeg_exe, "-y",
             "-f", "lavfi", "-i", f"testsrc=size=160x120:rate={fps}:duration={duration}",
             "-i", temp_wav,
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
@@ -230,9 +233,10 @@ class DubbingPipelineComprehensiveTestCase(unittest.TestCase):
         mock_lipsync.device.type = "cpu"
 
         def _lipsync_mock(video_path, audio_path, output_video_path, progress_callback=None):
+            from utils.ffmpeg_utils import get_ffmpeg_executable
             Path(output_video_path).parent.mkdir(parents=True, exist_ok=True)
             subprocess.run([
-                "ffmpeg", "-y",
+                get_ffmpeg_executable(), "-y",
                 "-i", video_path,
                 "-i", audio_path,
                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
@@ -673,12 +677,13 @@ class DubbingPipelineComprehensiveTestCase(unittest.TestCase):
         verified_at_call_time = []
 
         def _recording_lipsync(video_path, audio_path, output_video_path, progress_callback=None):
+            from utils.ffmpeg_utils import get_ffmpeg_executable
             # Check DB state at the moment Wav2Lip is invoked
             j = db.session.get(DubbingJob, job.id)
             verified_at_call_time.append(j.final_audio_verified)
             Path(output_video_path).parent.mkdir(parents=True, exist_ok=True)
             subprocess.run([
-                "ffmpeg", "-y",
+                get_ffmpeg_executable(), "-y",
                 "-i", video_path,
                 "-i", audio_path,
                 "-c:v", "libx264",

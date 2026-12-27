@@ -1,3 +1,4 @@
+
 """
 DubSync AI - Lip Synchronization & Audio-Video Merging Service (Wav2Lip)
 Module 7: Neural Lip Sync Generation, Audio Mel Preprocessing, Face Alignment, & Fallback Multiplexing.
@@ -12,6 +13,7 @@ import sys
 import time
 import shutil
 import tempfile
+import threading
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,15 +44,125 @@ from config import BaseConfig
 
 
 def get_ffmpeg_cmd() -> str:
-    """Returns path to modern bundled FFmpeg executable from imageio_ffmpeg if available."""
+    """Returns path to execution-verified FFmpeg executable via centralized resolver."""
     try:
-        import imageio_ffmpeg
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and os.path.exists(exe):
-            return exe
+        from utils.ffmpeg_utils import get_ffmpeg_executable
+        return get_ffmpeg_executable()
     except Exception:
         pass
     return shutil.which("ffmpeg") or "ffmpeg"
+
+
+class FFmpegRawVideoWriter:
+    """
+    High-efficiency FFmpeg pipe writer for Wav2Lip streams.
+    Supports optional single-pass direct audio+video H.264/AAC multiplexing when
+    even dimensions and `audio_path` are supplied, eliminating a redundant intermediate encode.
+    Uses quiet loglevel to prevent 64 KB OS pipe deadlocks on long partitions.
+    """
+    def __init__(
+        self,
+        output_path: str,
+        width: int,
+        height: int,
+        fps: float,
+        ffmpeg_bin: Optional[str] = None,
+        audio_path: Optional[str] = None,
+        ffmpeg_preset: str = "veryfast",
+        crf: int = 20,
+        audio_bitrate: str = "160k",
+    ):
+        self.output_path = output_path
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.proc = None
+        self.write_error = False
+        self.single_pass_muxed = bool(audio_path and width % 2 == 0 and height % 2 == 0 and str(output_path).lower().endswith(".mp4"))
+        bin_path = ffmpeg_bin or get_ffmpeg_cmd()
+        use_compact_lossless = (
+            width % 2 == 0
+            and height % 2 == 0
+            and str(output_path).lower().endswith(".mp4")
+        )
+        try:
+            if self.single_pass_muxed and audio_path:
+                cmd = [
+                    bin_path, "-y",
+                    "-loglevel", "error", "-nostats",
+                    "-f", "rawvideo",
+                    "-vcodec", "rawvideo",
+                    "-s", f"{width}x{height}",
+                    "-pix_fmt", "bgr24",
+                    "-r", str(fps),
+                    "-i", "-",
+                    "-i", str(audio_path),
+                    "-c:v", "libx264",
+                    "-preset", str(ffmpeg_preset),
+                    "-crf", str(crf),
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac",
+                    "-b:a", str(audio_bitrate),
+                    "-strict", "-2",
+                    "-ar", "48000",
+                    "-movflags", "+faststart",
+                    "-shortest",
+                    str(output_path),
+                ]
+            else:
+                codec_args = (
+                    ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-bf", "0", "-pix_fmt", "yuv420p"]
+                    if use_compact_lossless
+                    else ["-c:v", "rawvideo", "-pix_fmt", "bgr24"]
+                )
+                cmd = [
+                    bin_path, "-y",
+                    "-loglevel", "error", "-nostats",
+                    "-f", "rawvideo",
+                    "-vcodec", "rawvideo",
+                    "-s", f"{width}x{height}",
+                    "-pix_fmt", "bgr24",
+                    "-r", str(fps),
+                    "-i", "-",
+                    *codec_args,
+                    str(output_path),
+                ]
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception as e:
+            logger.warning(f"Could not spawn FFmpegRawVideoWriter: {e}")
+            self.proc = None
+
+    def write(self, frame: np.ndarray) -> None:
+        if self.proc and self.proc.stdin:
+            try:
+                self.proc.stdin.write(frame.tobytes())
+            except Exception as e:
+                self.write_error = True
+                logger.error(f"FFmpegRawVideoWriter write error: {e}")
+
+    def release(self) -> None:
+        if self.proc:
+            if self.proc.stdin:
+                try:
+                    self.proc.stdin.close()
+                except Exception:
+                    pass
+            try:
+                self.proc.wait(timeout=60)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+
+    def isOpened(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
 
 
 # ==============================================================================
@@ -138,6 +250,7 @@ class LipSyncResult:
     duration_seconds: float = 0.0
     processing_time_seconds: float = 0.0
     fallback_reason: Optional[str] = None
+    modifies_mouth_pixels: bool = False
     diagnostic_info: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -155,6 +268,7 @@ class LipSyncResult:
             "duration_seconds": round(self.duration_seconds, 2),
             "processing_time_seconds": round(self.processing_time_seconds, 3),
             "fallback_reason": self.fallback_reason,
+            "modifies_mouth_pixels": self.modifies_mouth_pixels,
             "diagnostic_info": self.diagnostic_info,
         }
 
@@ -595,6 +709,8 @@ class MouthMaskGenerator:
     leaving eyes, eyebrows, nose, forehead, cheeks, jawline, chin, and background 100% untouched.
     """
 
+    _MASK_CACHE: Dict[Tuple[int, int, Optional[int]], np.ndarray] = {}
+
     @staticmethod
     def generate_mouth_mask(
         bh: int,
@@ -618,9 +734,14 @@ class MouthMaskGenerator:
         Returns:
             np.ndarray: (bh, bw) float32 array with values in [0.0, 1.0].
         """
-        mask = np.zeros((bh, bw), dtype=np.float32)
         if bw <= 0 or bh <= 0:
-            return mask
+            return np.zeros((max(0, bh), max(0, bw)), dtype=np.float32)
+
+        cache_key = (int(bh), int(bw), feather_radius)
+        if landmarks is None and cache_key in MouthMaskGenerator._MASK_CACHE:
+            return MouthMaskGenerator._MASK_CACHE[cache_key]
+
+        mask = np.zeros((bh, bw), dtype=np.float32)
 
         # 1. Determine mouth center and radii
         if landmarks and "right_mouth" in landmarks and "left_mouth" in landmarks:
@@ -669,13 +790,18 @@ class MouthMaskGenerator:
         bottom_bound = min(bh, cy + int(ry * 1.35))
         mask[bottom_bound:, :] = 0.0
 
-        # Final edge smoothing
-        mask = cv2.GaussianBlur(mask, (3, 3), 0)
+        # Zero out tiny residual sub-threshold noise
+        mask[mask < 0.01] = 0.0
 
         # Normalize peak
         max_val = float(mask.max())
         if max_val > 0.0:
             mask = mask / max_val
+
+        if landmarks is None:
+            if len(MouthMaskGenerator._MASK_CACHE) >= 256:
+                MouthMaskGenerator._MASK_CACHE.clear()
+            MouthMaskGenerator._MASK_CACHE[cache_key] = mask
 
         return mask
 
@@ -745,37 +871,47 @@ class OpenCVFaceDetector:
         return self._yunet_detectors[key]
 
     def detect_face_bbox(self, frame_bgr: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
-        """Detects primary face bounding box (x1, y1, x2, y2) in single BGR frame."""
+        """
+        Detects primary genuine human face bounding box (x1, y1, x2, y2) in single BGR frame.
+        Returns None when no genuine face is present (never fabricates synthetic boxes on slides/B-roll).
+        """
+        if frame_bgr is None or frame_bgr.size == 0:
+            return None
+
         h, w = frame_bgr.shape[:2]
 
-        # 1. Try YuNet high-precision face detector
-        yunet = self._get_yunet_detector(w, h, score_thresh=0.55)
+        # 1. Try YuNet high-precision neural face detector
+        yunet = self._get_yunet_detector(w, h, score_thresh=0.48)
         if yunet is not None:
             try:
                 yunet.setInputSize((w, h))
                 retval, faces = yunet.detect(frame_bgr)
                 if retval and faces is not None and len(faces) > 0:
-                    faces_sorted = sorted(faces, key=lambda f: float(f[2]) * float(f[3]), reverse=True)
-                    f = faces_sorted[0]
-                    fx, fy, fw, fh = float(f[0]), float(f[1]), float(f[2]), float(f[3])
-                    pad_h = int(fh * self.pad_y)
-                    pad_w = int(fw * self.pad_x)
-                    x1 = max(0, int(fx - pad_w))
-                    y1 = max(0, int(fy - pad_h))
-                    x2 = min(w, int(fx + fw + pad_w))
-                    y2 = min(h, int(fy + fh + pad_h))
-                    return (x1, y1, x2, y2)
+                    valid_faces = [f for f in faces if float(f[14]) >= 0.48 and float(f[2]) >= 14 and float(f[3]) >= 14]
+                    if valid_faces:
+                        faces_sorted = sorted(valid_faces, key=lambda f: float(f[2]) * float(f[3]), reverse=True)
+                        f = faces_sorted[0]
+                        fx, fy, fw, fh = float(f[0]), float(f[1]), float(f[2]), float(f[3])
+                        pad_h = int(fh * self.pad_y)
+                        pad_w = int(fw * self.pad_x)
+                        x1 = max(0, int(fx - pad_w))
+                        y1 = max(0, int(fy - pad_h))
+                        x2 = min(w, int(fx + fw + pad_w))
+                        y2 = min(h, int(fy + fh + pad_h))
+                        return (x1, y1, x2, y2)
             except Exception as ex:
                 logger.debug(f"YuNet detection exception: {ex}")
-        
-        # 2. Try Haar Cascade if available
+
+        # 2. Strict Haar Cascade fallback ONLY if no genuine face found above
         if self.cascade is not None and not self.cascade.empty():
             gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+            min_edge_h = max(24, int(h * 0.08))
+            min_edge_w = max(24, int(w * 0.08))
             faces = self.cascade.detectMultiScale(
                 gray,
                 scaleFactor=1.1,
-                minNeighbors=4,
-                minSize=(int(h * 0.08), int(w * 0.08))
+                minNeighbors=6,
+                minSize=(min_edge_h, min_edge_w)
             )
             if len(faces) > 0:
                 faces = sorted(faces, key=lambda b: b[2] * b[3], reverse=True)
@@ -788,23 +924,70 @@ class OpenCVFaceDetector:
                 y2 = min(h, y + fh + pad_h)
                 return (x1, y1, x2, y2)
 
-        # 3. Smart Visual Face/Speaker Heuristic Fallback
-        box_w = int(w * 0.45)
-        box_h = int(h * 0.45)
-        x1 = max(0, (w - box_w) // 2)
-        y1 = max(0, int(h * 0.15))
-        x2 = min(w, x1 + box_w)
-        y2 = min(h, y1 + box_h)
-        return (x1, y1, x2, y2)
+        return None
+
+    @staticmethod
+    def _smooth_bboxes_bounded(
+        raw_bboxes: List[Optional[Tuple[int, int, int, int]]],
+        max_gap: int = 15,
+        smooth_window: int = 5
+    ) -> List[Optional[Tuple[int, int, int, int]]]:
+        """
+        Linearly interpolates ONLY short interior missed-detection gaps (<= max_gap frames)
+        between genuine detections, then applies moving-average smoothing without bleeding boxes
+        into non-face slides or cutaway scenes.
+        """
+        total = len(raw_bboxes)
+        if total == 0:
+            return []
+
+        valid_indices = [i for i, b in enumerate(raw_bboxes) if b is not None]
+        if not valid_indices:
+            return list(raw_bboxes)
+
+        filled = list(raw_bboxes)
+        for pos in range(len(valid_indices) - 1):
+            i_a = valid_indices[pos]
+            i_b = valid_indices[pos + 1]
+            gap = i_b - i_a
+            if 1 < gap <= max_gap:
+                b_a = raw_bboxes[i_a]
+                b_b = raw_bboxes[i_b]
+                if b_a is not None and b_b is not None:
+                    for k in range(i_a + 1, i_b):
+                        alpha = (k - i_a) / float(gap)
+                        filled[k] = tuple(
+                            int(round((1.0 - alpha) * b_a[c] + alpha * b_b[c]))
+                            for c in range(4)
+                        )  # type: ignore[assignment]
+
+        half_w = smooth_window // 2
+        smoothed: List[Optional[Tuple[int, int, int, int]]] = [None] * total
+        for i in range(total):
+            if filled[i] is None:
+                continue
+            neighbors = [
+                filled[j]
+                for j in range(max(0, i - half_w), min(total, i + half_w + 1))
+                if filled[j] is not None
+            ]
+            if len(neighbors) >= 2:
+                smoothed[i] = (
+                    int(round(sum(b[0] for b in neighbors) / len(neighbors))),
+                    int(round(sum(b[1] for b in neighbors) / len(neighbors))),
+                    int(round(sum(b[2] for b in neighbors) / len(neighbors))),
+                    int(round(sum(b[3] for b in neighbors) / len(neighbors))),
+                )
+            else:
+                smoothed[i] = filled[i]
+        return smoothed
 
     def detect_and_smooth_bboxes(
         self,
         frames: List[np.ndarray],
         smooth: bool = True
     ) -> Tuple[List[Optional[Tuple[int, int, int, int]]], int]:
-        """
-        Detects faces across frame list with linear interpolation for missed detections.
-        """
+        """Detects genuine faces across frames with bounded interpolation for brief gaps."""
         raw_bboxes: List[Optional[Tuple[int, int, int, int]]] = []
         detected_count = 0
 
@@ -817,26 +1000,7 @@ class OpenCVFaceDetector:
         if not smooth or detected_count == 0:
             return raw_bboxes, detected_count
 
-        # Temporal smoothing / linear interpolation for missed intermediate frames
-        smoothed_bboxes = list(raw_bboxes)
-        last_known = None
-
-        # Forward pass fill
-        for i in range(len(smoothed_bboxes)):
-            if smoothed_bboxes[i] is not None:
-                last_known = smoothed_bboxes[i]
-            elif last_known is not None:
-                smoothed_bboxes[i] = last_known
-
-        # Backward pass fill for any missed leading frames
-        first_known = None
-        for i in reversed(range(len(smoothed_bboxes))):
-            if smoothed_bboxes[i] is not None:
-                first_known = smoothed_bboxes[i]
-            elif first_known is not None:
-                smoothed_bboxes[i] = first_known
-
-        return smoothed_bboxes, detected_count
+        return self._smooth_bboxes_bounded(raw_bboxes), detected_count
 
     def detect_and_smooth_bboxes_from_video(
         self,
@@ -845,7 +1009,7 @@ class OpenCVFaceDetector:
     ) -> Tuple[List[Optional[Tuple[int, int, int, int]]], int, int, int, float, int]:
         """
         Memory-efficient face detection directly from video stream.
-        Avoids loading all frames into RAM simultaneously.
+        Never fabricates bounding boxes on non-face frames.
         Returns:
             Tuple: (smoothed_bboxes, detected_count, frame_w, frame_h, fps, total_frames)
         """
@@ -872,21 +1036,7 @@ class OpenCVFaceDetector:
         if not smooth or detected_count == 0 or total == 0:
             return raw_bboxes, detected_count, frame_w, frame_h, fps, total
 
-        smoothed_bboxes = list(raw_bboxes)
-        last_known = None
-        for i in range(total):
-            if smoothed_bboxes[i] is not None:
-                last_known = smoothed_bboxes[i]
-            elif last_known is not None:
-                smoothed_bboxes[i] = last_known
-
-        first_known = None
-        for i in reversed(range(total)):
-            if smoothed_bboxes[i] is not None:
-                first_known = smoothed_bboxes[i]
-            elif first_known is not None:
-                smoothed_bboxes[i] = first_known
-
+        smoothed_bboxes = self._smooth_bboxes_bounded(raw_bboxes)
         return smoothed_bboxes, detected_count, frame_w, frame_h, fps, total
 
 
@@ -901,12 +1051,15 @@ class LipSyncService:
     Isolated, production-grade service coordinating:
     1. Checkpoint & dependency verification (strict no-arbitrary-download policy).
     2. Input video container & audio waveform validation.
-    3. Hardware acceleration auto-detection (CUDA / CPU).
-    4. Neural Wav2Lip speech-to-lip synthesis.
+    3. Hardware acceleration auto-detection (CUDA / cuDNN / CPU fallback).
+    4. Neural Wav2Lip speech-to-lip synthesis with VRAM-aware adaptive batching.
     5. Fallback audio-video synchronization when Wav2Lip cannot run.
     6. Secure output writing & temporary file cleanup.
     7. Detailed progress reporting callbacks.
     """
+
+    _MODEL_CACHE: Dict[str, nn.Module] = {}
+    _CACHE_LOCK = threading.Lock()
 
     def __init__(
         self,
@@ -922,7 +1075,7 @@ class LipSyncService:
         Args:
             checkpoint_path: Path to the Wav2Lip PyTorch .pth weights checkpoint.
             device: Hardware device to use ('auto', 'cuda', or 'cpu').
-            batch_size: PyTorch inference batch size (defaults to config or 16 for GPU / 4 for CPU).
+            batch_size: PyTorch inference batch size (defaults to config or 32 for GPU / 4 for CPU).
             allow_fallback: Whether to merge audio with video as 'audio-synchronized output' if Wav2Lip fails.
             smooth_box: Whether to apply temporal smoothing across face bounding boxes.
         """
@@ -936,14 +1089,36 @@ class LipSyncService:
         
         # Configure batch size
         if batch_size is not None:
-            self.batch_size = batch_size
+            self.batch_size = int(batch_size)
         else:
-            conf_batch = getattr(BaseConfig, "WAV2LIP_BATCH_SIZE", 16)
-            # Default to lower batch size on CPU to prevent memory thrashing
+            conf_batch = int(getattr(BaseConfig, "WAV2LIP_BATCH_SIZE", 32))
             self.batch_size = conf_batch if self.device.type == "cuda" else min(conf_batch, 4)
 
         self.face_detector = OpenCVFaceDetector()
         self._model: Optional[nn.Module] = None
+
+    def _resolve_adaptive_batch_size(self, requested_batch_size: int) -> int:
+        """
+        Tunes Wav2Lip inference batch size safely for available GPU VRAM
+        to maximize RTX 3050 (6 GB) throughput without triggering CUDA OOM.
+        """
+        req = max(1, int(requested_batch_size))
+        if self.device.type != "cuda":
+            return min(req, 8)
+        try:
+            from services.device_manager import DeviceManager
+            free_mb = DeviceManager.get_free_vram_mb()
+            if free_mb <= 0:
+                return min(req, 32)
+            if free_mb >= 3000.0:
+                return min(req, 48)
+            if free_mb >= 1800.0:
+                return min(req, 32)
+            if free_mb >= 1000.0:
+                return min(req, 16)
+            return min(req, 8)
+        except Exception:
+            return min(req, 32)
 
     # --------------------------------------------------------------------------
     # Hardware & Environment Detection
@@ -982,10 +1157,10 @@ class LipSyncService:
         cuda_avail = torch.cuda.is_available()
         cuda_dev_name = torch.cuda.get_device_name(0) if cuda_avail else None
         
-        # Check FFmpeg
+        # Check FFmpeg via centralized verified resolver
         ffmpeg_ok = False
         try:
-            res = subprocess.run(["ffmpeg", "-version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            res = subprocess.run([get_ffmpeg_cmd(), "-version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             ffmpeg_ok = (res.returncode == 0)
         except Exception:
             ffmpeg_ok = False
@@ -1123,27 +1298,44 @@ class LipSyncService:
             if candidate.exists():
                 chk_path = str(candidate)
 
+        if self.device.type == "cuda":
+            try:
+                from services.device_manager import DeviceManager
+                DeviceManager._configure_cudnn_safely()
+            except Exception:
+                pass
+
+        resolved_key = str(Path(chk_path).resolve())
+        with self._CACHE_LOCK:
+            cached = self._MODEL_CACHE.get(resolved_key)
+            if cached is not None:
+                cached.to(self.device)
+                cached.eval()
+                self._model = cached
+                logger.info(
+                    f"[WAV2LIP_MODEL_CACHED] Restored cached Wav2Lip weights onto '{self.device}' "
+                    f"(cuDNN enabled={torch.backends.cudnn.enabled})."
+                )
+                return cached
+
         logger.info(f"[WAV2LIP_MODEL_LOAD_STARTED] Loading Wav2Lip PyTorch weights from '{chk_path}' onto device '{self.device}'...")
         try:
-            if sys.platform == "win32":
-                torch.backends.cudnn.enabled = False
-
             state_dict = None
-            # 1. First attempt standard torch.load on CPU
+            # 1. Try TorchScript archive first (.pt) on CPU to avoid torch.load TorchScript warning
             try:
-                checkpoint = torch.load(chk_path, map_location="cpu", weights_only=False)
-                if isinstance(checkpoint, dict):
-                    state_dict = checkpoint.get("state_dict", checkpoint.get("model", checkpoint))
+                jit_m = torch.jit.load(chk_path, map_location="cpu")
+                state_dict = jit_m.state_dict()
             except Exception:
                 state_dict = None
 
-            # 2. If not standard dict, load TorchScript on CPU to extract state_dict
+            # 2. Fallback to standard torch.load on CPU (.pth / state_dict checkpoints)
             if state_dict is None:
                 try:
-                    jit_m = torch.jit.load(chk_path, map_location="cpu")
-                    state_dict = jit_m.state_dict()
-                except Exception as jit_err:
-                    raise InvalidCheckpointError(f"Cannot load weights from '{chk_path}': {jit_err}") from jit_err
+                    checkpoint = torch.load(chk_path, map_location="cpu", weights_only=False)
+                    if isinstance(checkpoint, dict):
+                        state_dict = checkpoint.get("state_dict", checkpoint.get("model", checkpoint))
+                except Exception as load_err:
+                    raise InvalidCheckpointError(f"Cannot load weights from '{chk_path}': {load_err}") from load_err
 
             # Clean module. prefix if present
             cleaned_state_dict = {}
@@ -1155,8 +1347,13 @@ class LipSyncService:
             model.load_state_dict(cleaned_state_dict, strict=True)
             model.to(self.device)
             model.eval()
+            with self._CACHE_LOCK:
+                self._MODEL_CACHE[resolved_key] = model
             self._model = model
-            logger.info(f"[WAV2LIP_MODEL_LOADED] Pure Python Wav2Lip neural model loaded and moved to '{self.device}' in eval mode successfully.")
+            logger.info(
+                f"[WAV2LIP_MODEL_LOADED] Pure Python Wav2Lip neural model loaded onto '{self.device}' "
+                f"(cuDNN enabled={torch.backends.cudnn.enabled}) successfully."
+            )
             return model
         except CheckpointNotFoundError:
             raise
@@ -1165,6 +1362,28 @@ class LipSyncService:
         except Exception as e:
             logger.error(f"Failed to load Wav2Lip checkpoint '{chk_path}': {e}")
             raise InvalidCheckpointError(f"Error loading PyTorch weights from '{chk_path}': {str(e)}") from e
+
+    def unload_model(self) -> None:
+        """Offloads Wav2Lip generator model from GPU VRAM to system RAM after lip-sync stage completion."""
+        if self._model is not None or self._MODEL_CACHE:
+            with self._CACHE_LOCK:
+                for cached_m in self._MODEL_CACHE.values():
+                    try:
+                        cached_m.to("cpu")
+                    except Exception:
+                        pass
+            if self._model is not None:
+                try:
+                    self._model.to("cpu")
+                except Exception:
+                    pass
+                self._model = None
+            try:
+                from services.device_manager import DeviceManager
+                DeviceManager.clear_memory("LipSyncService.unload_model")
+            except Exception:
+                pass
+            logger.info("[WAV2LIP_MODEL_UNLOADED] Offloaded Wav2Lip model from GPU VRAM.")
 
     # --------------------------------------------------------------------------
     # Fallback Audio-Synchronized Multiplexing
@@ -1272,6 +1491,7 @@ class LipSyncService:
             duration_seconds=duration,
             processing_time_seconds=elapsed,
             fallback_reason=reason,
+            modifies_mouth_pixels=False,
             diagnostic_info={"ffmpeg_mux": "success", "mode": "audio_synchronized_fallback"}
         )
 
@@ -1302,14 +1522,47 @@ class LipSyncService:
         """
         t0 = time.time()
         temp_dir = Path(tempfile.mkdtemp(prefix="dubsync_wav2lip_"))
-        temp_muted_video = temp_dir / "temp_synth_visual.avi"
+        temp_muted_video = temp_dir / "temp_synth_visual.mp4"
 
-        eff_batch_size = batch_size if batch_size is not None else self.batch_size
+        eff_batch_size = self._resolve_adaptive_batch_size(batch_size if batch_size is not None else self.batch_size)
         eff_preset = ffmpeg_preset or "veryfast"
         eff_bitrate = audio_bitrate or "160k"
         eff_crf = crf if crf is not None else 20
+        out_path = Path(output_video_path).resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:
+            # ------------------------------------------------------------------
+            # Stage 0: Commercial Mode Licensing Gate
+            # ------------------------------------------------------------------
+            deployment_mode = getattr(BaseConfig, "DEPLOYMENT_MODE", os.getenv("DEPLOYMENT_MODE", "academic")).lower().strip()
+            if deployment_mode == "commercial":
+                comm_status = getattr(BaseConfig, "COMMERCIAL_LIPSYNC_STATUS", os.getenv("COMMERCIAL_LIPSYNC_STATUS", "UNAVAILABLE")).upper()
+                comm_ckpt = getattr(BaseConfig, "COMMERCIAL_LIPSYNC_CHECKPOINT", os.getenv("COMMERCIAL_LIPSYNC_CHECKPOINT", None))
+                has_cleared_neural = (comm_status == "CLEARED" and comm_ckpt and os.path.exists(comm_ckpt))
+                if not has_cleared_neural:
+                    comm_msg = (
+                        "Commercial Mode Active: Wav2Lip-SD-GAN is restricted to academic research (Oxford LRS2 non-commercial license). "
+                        "Commercially cleared neural lip-sync is currently UNAVAILABLE without enterprise-cleared weights. "
+                        "Operating in Commercial Audio-Synchronized Video Canvas mode (modifies_mouth_pixels=False)."
+                    )
+                    logger.warning(f"[COMMERCIAL_LIPSYNC_NOTICE] {comm_msg}")
+                    res = self.fallback_audio_sync(
+                        video_path=video_path,
+                        audio_path=audio_path,
+                        output_video_path=output_video_path,
+                        reason=comm_msg,
+                        ffmpeg_preset=eff_preset,
+                        audio_bitrate=eff_bitrate
+                    )
+                    res.sync_type = "commercial_audio_sync"
+                    res.label = "Commercial Audio-Synchronized Video Canvas (Non-Neural)"
+                    res.diagnostic_info["commercial_mode"] = True
+                    res.diagnostic_info["commercial_lipsync_status"] = "UNAVAILABLE"
+                    res.diagnostic_info["modifies_mouth_pixels"] = False
+                    res.diagnostic_info["notice"] = comm_msg
+                    return res
+
             # ------------------------------------------------------------------
             # Stage 1: Validation & Model Loading
             # ------------------------------------------------------------------
@@ -1376,12 +1629,31 @@ class LipSyncService:
                     smooth=self.smooth_box
                 )
                 if detected_faces == 0:
-                    raise FaceDetectionError(
-                        f"No human faces detected in any of the {total_frames} frames of '{video_path}'. "
-                        f"Wav2Lip requires visible speaker faces to generate lip synchronization."
+                    logger.info(
+                        f"[WAV2LIP_NO_FACE_SCENE] No human faces detected across {total_frames} frames of '{video_path}'. "
+                        f"Preserving all frames untouched and multiplexing dubbed audio track."
                     )
+                    bboxes = [None] * total_frames
             else:
                 detected_faces = len(visual_tracks)
+
+            tracker_view = None
+            if has_multi_speaker_tracking:
+                from services.visual_speaker_tracking_service import VisualSpeakerTrackingService, visual_speaker_tracking_service
+                if visual_tracks is visual_speaker_tracking_service.tracks:
+                    tracker_view = visual_speaker_tracking_service
+                else:
+                    tracker_view = VisualSpeakerTrackingService()
+                    tracker_view.tracks = visual_tracks
+                    tracker_view.speaker_to_tracks_map = {
+                        spk: [t_id] for spk, t_id in speaker_to_track_map.items()
+                    }
+                    for t_id, t_obj in visual_tracks.items():
+                        spk_assoc = getattr(t_obj, "associated_speaker_id", None)
+                        if spk_assoc:
+                            tracker_view.speaker_to_tracks_map.setdefault(spk_assoc, [])
+                            if t_id not in tracker_view.speaker_to_tracks_map[spk_assoc]:
+                                tracker_view.speaker_to_tracks_map[spk_assoc].append(t_id)
 
             # Align Mel chunks to total video frames
             mel_chunks = get_mel_chunks_for_video(mel, fps=fps, total_frames=total_frames)
@@ -1399,13 +1671,51 @@ class LipSyncService:
                     total_frames=total_frames
                 ))
 
-            fourcc = cv2.VideoWriter_fourcc(*"MJPG")
-            out_writer = cv2.VideoWriter(str(temp_muted_video), fourcc, fps, (frame_w, frame_h))
+            # Primary: Single-pass direct H.264/AAC pipe (eliminates double video encode on even dimensions);
+            # falls back automatically to temp intermediate + cmd_mux when needed.
+            ffmpeg_bin = get_ffmpeg_cmd()
+            out_writer = FFmpegRawVideoWriter(
+                str(out_path),
+                frame_w,
+                frame_h,
+                fps,
+                ffmpeg_bin,
+                audio_path=audio_path,
+                ffmpeg_preset=eff_preset,
+                crf=eff_crf,
+                audio_bitrate=eff_bitrate,
+            )
+            single_pass_active = bool(out_writer.isOpened() and getattr(out_writer, "single_pass_muxed", False))
+            if not out_writer.isOpened():
+                single_pass_active = False
+                out_writer = FFmpegRawVideoWriter(str(temp_muted_video), frame_w, frame_h, fps, ffmpeg_bin)
+            if not out_writer.isOpened():
+                out_writer = None
+                for codec_candidate in ["FFV1", "MJPG"]:
+                    try:
+                        cand_fourcc = cv2.VideoWriter_fourcc(*codec_candidate)
+                        test_writer = cv2.VideoWriter(str(temp_muted_video), cand_fourcc, fps, (frame_w, frame_h))
+                        if test_writer.isOpened():
+                            out_writer = test_writer
+                            break
+                    except Exception:
+                        pass
+                if out_writer is None or not out_writer.isOpened():
+                    fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+                    out_writer = cv2.VideoWriter(str(temp_muted_video), fourcc, fps, (frame_w, frame_h))
 
             # Open video stream for batch chunk processing
             cap = cv2.VideoCapture(video_path)
             processed_count = 0
+            frames_animated = 0
+            frames_preserved_untouched = 0
+            frames_skipped_silence = 0
+            frames_skipped_no_face = 0
+            frames_skipped_low_confidence = 0
+            frames_skipped_ambiguous = 0
             is_cuda = (self.device.type == "cuda")
+            prev_pred_96: Optional[np.ndarray] = None
+            prev_bbox: Optional[Tuple[int, int, int, int]] = None
 
             for batch_start in range(0, total_frames, eff_batch_size):
                 batch_end = min(batch_start + eff_batch_size, total_frames)
@@ -1427,32 +1737,27 @@ class LipSyncService:
                     curr_timestamp = global_start_offset + (global_idx / fps)
                     target_bbox = None
 
-                    if has_multi_speaker_tracking:
-                        # Check if any speaker is speaking at curr_timestamp
-                        active_speaker = None
-                        for seg in speaker_segments:
-                            s_start = float(seg.get("start", seg.get("original_start", 0.0)))
-                            s_end = float(seg.get("end", seg.get("original_end", 0.0)))
-                            if s_start <= curr_timestamp <= s_end:
-                                active_speaker = seg.get("speaker_id", seg.get("speaker", "SPEAKER_00"))
-                                break
-
-                        if active_speaker:
-                            assigned_track = speaker_to_track_map.get(active_speaker)
-                            if assigned_track and assigned_track in visual_tracks:
-                                track_obj = visual_tracks[assigned_track]
-                                target_bbox = track_obj.get_bbox(global_idx) if hasattr(track_obj, "get_bbox") else track_obj.detections.get(global_idx)
-                            
-                            # Multi-track fallback for camera cuts / re-entries
-                            if target_bbox is None and hasattr(visual_tracks, "values"):
-                                for t_id, t_obj in visual_tracks.items():
-                                    if getattr(t_obj, "associated_speaker_id", None) == active_speaker:
-                                        cand_bbox = t_obj.get_bbox(global_idx) if hasattr(t_obj, "get_bbox") else (t_obj.detections.get(global_idx) if hasattr(t_obj, "detections") else None)
-                                        if cand_bbox is not None:
-                                            target_bbox = cand_bbox
-                                            break
+                    if has_multi_speaker_tracking and tracker_view is not None:
+                        # Use global video frame index so partitioned segments (Part 2 @ 600s, Part 3 @ 1200s) align cleanly
+                        global_track_frame_idx = int(round(curr_timestamp * fps))
+                        _, _, target_bbox, _, decision, _ = tracker_view.get_active_speaker_association_at_timestamp(
+                            timestamp_sec=curr_timestamp,
+                            frame_idx=global_track_frame_idx,
+                            speaker_segments=speaker_segments,
+                            speaker_to_track_map=speaker_to_track_map,
+                        )
+                        if decision == "LIPSYNC_SKIPPED_SILENCE":
+                            frames_skipped_silence += 1
+                        elif decision == "LIPSYNC_SKIPPED_NO_FACE":
+                            frames_skipped_no_face += 1
+                        elif decision == "LIPSYNC_SKIPPED_LOW_CONFIDENCE":
+                            frames_skipped_low_confidence += 1
+                        elif decision == "LIPSYNC_SKIPPED_AMBIGUOUS":
+                            frames_skipped_ambiguous += 1
                     else:
                         target_bbox = bboxes[global_idx] if global_idx < len(bboxes) else None
+                        if target_bbox is None:
+                            frames_skipped_no_face += 1
 
                     batch_frames_data.append((orig_frame, target_bbox))
 
@@ -1482,61 +1787,119 @@ class LipSyncService:
                         audio_inputs.append(mel_chunks[global_idx])
                         active_indices.append(i_rel)
 
-                # Run neural forward pass if there are active speech frames
+                # Run neural forward pass with CUDA OOM safe micro-batching if active speech faces exist
                 pred_faces_map: Dict[int, np.ndarray] = {}
                 if face_inputs:
-                    face_tensor = torch.tensor(np.array(face_inputs), dtype=torch.float32, device=self.device)
-                    audio_tensor = torch.tensor(np.array(audio_inputs), dtype=torch.float32, device=self.device)
-
-                    with torch.inference_mode():
-                        if is_cuda:
-                            if sys.platform == "win32":
-                                torch.backends.cudnn.enabled = False
-                            try:
-                                with torch.amp.autocast('cuda', dtype=torch.float16):
+                    face_arr = np.array(face_inputs)
+                    audio_arr = np.array(audio_inputs)
+                    sub_bs = len(face_arr)
+                    offset = 0
+                    while offset < len(face_arr):
+                        end_off = min(len(face_arr), offset + sub_bs)
+                        try:
+                            if is_cuda:
+                                face_tensor = torch.from_numpy(face_arr[offset:end_off]).float().to(self.device)
+                                audio_tensor = torch.from_numpy(audio_arr[offset:end_off]).float().to(self.device)
+                            else:
+                                face_tensor = torch.from_numpy(face_arr[offset:end_off]).float().to(self.device)
+                                audio_tensor = torch.from_numpy(audio_arr[offset:end_off]).float().to(self.device)
+                            with torch.inference_mode():
+                                if is_cuda:
+                                    try:
+                                        with torch.amp.autocast('cuda', dtype=torch.float16):
+                                            pred = model(audio_tensor, face_tensor)
+                                    except Exception as cuda_fwd_err:
+                                        if torch.backends.cudnn.enabled:
+                                            logger.warning(
+                                                f"[WAV2LIP_CUDNN_FALLBACK] cuDNN forward pass note ({cuda_fwd_err}); "
+                                                f"disabling cuDNN and retrying with ATen CUDA kernels."
+                                            )
+                                            torch.backends.cudnn.enabled = False
+                                            with torch.amp.autocast('cuda', dtype=torch.float16):
+                                                pred = model(audio_tensor, face_tensor)
+                                        else:
+                                            pred = model(audio_tensor, face_tensor)
+                                else:
                                     pred = model(audio_tensor, face_tensor)
-                            except Exception:
-                                pred = model(audio_tensor, face_tensor)
-                        else:
-                            pred = model(audio_tensor, face_tensor)
+                            pred_np = pred.detach().cpu().numpy()
+                            for k_sub in range(end_off - offset):
+                                pred_faces_map[active_indices[offset + k_sub]] = pred_np[k_sub]
+                            offset = end_off
+                        except torch.cuda.OutOfMemoryError:
+                            if is_cuda:
+                                torch.cuda.empty_cache()
+                            if sub_bs <= 1:
+                                raise
+                            sub_bs = max(1, sub_bs // 2)
+                            logger.warning(f"[WAV2LIP_VRAM_GUARD] CUDA OOM avoided by reducing micro-batch to {sub_bs}.")
 
-                    pred_np = pred.cpu().numpy()
-                    for idx_k, rel_idx in enumerate(active_indices):
-                        pred_faces_map[rel_idx] = pred_np[idx_k]
-
-                # Blend generated lip patches back into original frames with HD mouth clarity
+                # Blend generated lip patches back into original frames with temporal stabilization & detail match
                 for idx in range(curr_batch_len):
                     orig_frame, bbox = batch_frames_data[idx]
 
                     if idx not in pred_faces_map or bbox is None:
-                        # Non-speaking frame, off-camera speaker, or inactive face: keep original frame 100% untouched
+                        # Non-speaking frame, slide/no-face frame, or inactive listener: keep original frame 100% untouched
+                        prev_pred_96 = None
+                        prev_bbox = None
                         out_writer.write(orig_frame)
+                        frames_preserved_untouched += 1
                         continue
 
                     x1, y1, x2, y2 = bbox
                     bw, bh = x2 - x1, y2 - y1
 
                     if bw <= 0 or bh <= 0:
+                        prev_pred_96 = None
+                        prev_bbox = None
                         out_writer.write(orig_frame)
+                        frames_preserved_untouched += 1
                         continue
 
-                    gen_face_96 = (np.transpose(pred_faces_map[idx], (1, 2, 0)) * 255.0).astype(np.uint8)
-                    # Use Lanczos-4 interpolation to preserve sharp lip contours and teeth definition
-                    gen_face_resized = cv2.resize(gen_face_96, (bw, bh), interpolation=cv2.INTER_LANCZOS4)
+                    curr_pred = pred_faces_map[idx]
+                    if prev_pred_96 is not None and prev_bbox is not None:
+                        cx = 0.5 * (x1 + x2)
+                        cy = 0.5 * (y1 + y2)
+                        pcx = 0.5 * (prev_bbox[0] + prev_bbox[2])
+                        pcy = 0.5 * (prev_bbox[1] + prev_bbox[3])
+                        shift_lim = 0.25 * max(bw, bh)
+                        if abs(cx - pcx) < shift_lim and abs(cy - pcy) < shift_lim:
+                            curr_pred = 0.82 * curr_pred + 0.18 * prev_pred_96
+                    prev_pred_96 = curr_pred
+                    prev_bbox = bbox
 
-                    # Build high-definition mouth-specific alpha blending mask:
-                    # 1. Keep original high-resolution upper face (eyes, eyebrows, forehead, nose) 100% untouched
-                    # 2. Keep cheeks (left and right) and jaw/chin perimeter 100% untouched
-                    # 3. Modify ONLY the speaking person's mouth and lip aperture
+                    gen_face_96 = np.clip(np.transpose(curr_pred, (1, 2, 0)) * 255.0, 0.0, 255.0).astype(np.uint8)
+                    gen_face_resized = cv2.resize(gen_face_96, (bw, bh), interpolation=cv2.INTER_LANCZOS4).astype(np.float32)
+
+                    # Edge-preserving unsharp detail restoration on 96x96 upscaled crop
+                    blur = cv2.GaussianBlur(gen_face_resized, (0, 0), sigmaX=1.1)
+                    gen_face_resized = np.clip(1.18 * gen_face_resized - 0.18 * blur, 0.0, 255.0)
+
                     mask_2d = MouthMaskGenerator.generate_mouth_mask(bh, bw)
                     mask_3d = mask_2d[:, :, np.newaxis]
 
                     orig_crop = orig_frame[y1:y2, x1:x2].astype(np.float32)
-                    blended_patch = (mask_3d * gen_face_resized.astype(np.float32) + (1.0 - mask_3d) * orig_crop).astype(np.uint8)
+                    # Color, luminance & bounded contrast calibration within mouth ROI to eliminate flicker
+                    roi_bool = mask_2d > 0.15
+                    if np.any(roi_bool):
+                        orig_roi = orig_crop[roi_bool]
+                        gen_roi = gen_face_resized[roi_bool]
+                        orig_mean = np.mean(orig_roi, axis=0)
+                        gen_mean = np.mean(gen_roi, axis=0)
+                        orig_std = np.std(orig_roi, axis=0) + 1e-4
+                        gen_std = np.std(gen_roi, axis=0) + 1e-4
+                        std_ratio = np.clip(orig_std / gen_std, 0.80, 1.25)
+                        calibrated = (
+                            (gen_face_resized - gen_mean) * (0.35 * std_ratio + 0.65)
+                            + (0.55 * gen_mean + 0.45 * orig_mean)
+                        )
+                        gen_face_resized = np.clip(calibrated, 0.0, 255.0)
+
+                    blended_patch = (mask_3d * gen_face_resized + (1.0 - mask_3d) * orig_crop).astype(np.uint8)
 
                     blended_frame = orig_frame.copy()
                     blended_frame[y1:y2, x1:x2] = blended_patch
                     out_writer.write(blended_frame)
+                    frames_animated += 1
 
                     # Visual debug export if enabled
                     debug_mode = os.getenv("LIPSYNC_DEBUG", "").lower() in ("true", "1", "yes") or kwargs.get("debug", False)
@@ -1548,16 +1911,22 @@ class LipSyncService:
                             # Save first few frames or sample frames
                             if g_idx < 15 or g_idx % 50 == 0:
                                 f_tag = f"frame_{g_idx:04d}"
+                                f_tag_3 = f"{g_idx:03d}"
                                 cv2.imwrite(str(evidence_dir / f"original_{f_tag}.jpg"), orig_frame)
+                                cv2.imwrite(str(evidence_dir / f"original_frame_{f_tag_3}.jpg"), orig_frame)
                                 
                                 ann_track = orig_frame.copy()
                                 cv2.rectangle(ann_track, (x1, y1), (x2, y2), (0, 255, 0), 2)
                                 cv2.putText(ann_track, "ACTIVE SPEAKER FACE", (x1, max(15, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 0), 1)
                                 cv2.imwrite(str(evidence_dir / f"tracked_face_{f_tag}.jpg"), ann_track)
+                                cv2.imwrite(str(evidence_dir / f"tracked_face_{f_tag_3}.jpg"), ann_track)
                                 
                                 cv2.imwrite(str(evidence_dir / f"mouth_roi_{f_tag}.jpg"), blended_patch)
+                                cv2.imwrite(str(evidence_dir / f"mouth_roi_{f_tag_3}.jpg"), blended_patch)
                                 cv2.imwrite(str(evidence_dir / f"mouth_mask_{f_tag}.jpg"), (mask_2d * 255.0).astype(np.uint8))
+                                cv2.imwrite(str(evidence_dir / f"mouth_mask_{f_tag_3}.jpg"), (mask_2d * 255.0).astype(np.uint8))
                                 cv2.imwrite(str(evidence_dir / f"final_{f_tag}.jpg"), blended_frame)
+                                cv2.imwrite(str(evidence_dir / f"final_frame_{f_tag_3}.jpg"), blended_frame)
                         except Exception as dbg_err:
                             logger.debug(f"Debug evidence write note: {dbg_err}")
 
@@ -1573,46 +1942,49 @@ class LipSyncService:
                     ))
 
             cap.release()
+            write_failed = bool(getattr(out_writer, "write_error", False))
             out_writer.release()
             logger.info(f"[WAV2LIP_NEURAL_INFERENCE_COMPLETED] Neural forward pass and face blending completed for {total_frames} frames.")
 
             # ------------------------------------------------------------------
             # Stage 5: Final Video-Audio Multiplexing (FFmpeg)
             # ------------------------------------------------------------------
-            if progress_callback:
-                progress_callback(LipSyncProgress(
-                    stage="multiplexing",
-                    percentage=90,
-                    message="Multiplexing synthesized lip-synced video with dubbed audio track..."
-                ))
+            if single_pass_active and not write_failed and out_path.exists() and out_path.stat().st_size > 1024:
+                logger.info(
+                    f"[WAV2LIP_SINGLE_PASS_MUX] Direct FFmpeg pipe generated synchronized MP4 cleanly -> '{out_path}'."
+                )
+            else:
+                if progress_callback:
+                    progress_callback(LipSyncProgress(
+                        stage="multiplexing",
+                        percentage=90,
+                        message="Multiplexing synthesized lip-synced video with dubbed audio track..."
+                    ))
 
-            out_path = Path(output_video_path).resolve()
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            ffmpeg_bin = get_ffmpeg_cmd()
+                ffmpeg_bin = get_ffmpeg_cmd()
 
-            cmd_mux = [
-                ffmpeg_bin, "-y",
-                "-i", str(temp_muted_video),
-                "-i", audio_path,
-                "-r", str(fps),
-                "-c:v", "libx264",
-                "-preset", eff_preset,
-                "-crf", str(eff_crf),
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-b:a", eff_bitrate,
-                "-strict", "-2",
-                "-ar", "48000",
-                "-movflags", "+faststart",
-                "-shortest",
-                str(out_path)
-            ]
+                cmd_mux = [
+                    ffmpeg_bin, "-y",
+                    "-i", str(temp_muted_video),
+                    "-i", audio_path,
+                    "-c:v", "libx264",
+                    "-preset", eff_preset,
+                    "-crf", str(eff_crf),
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac",
+                    "-b:a", eff_bitrate,
+                    "-strict", "-2",
+                    "-ar", "48000",
+                    "-movflags", "+faststart",
+                    "-shortest",
+                    str(out_path)
+                ]
 
-            logger.info(f"Multiplexing final Wav2Lip video: {' '.join(cmd_mux)}")
-            res_mux = subprocess.run(cmd_mux, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                logger.info(f"Multiplexing final Wav2Lip video: {' '.join(cmd_mux)}")
+                res_mux = subprocess.run(cmd_mux, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-            if res_mux.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
-                raise LipSyncMultiplexError(f"FFmpeg multiplexing failed: {res_mux.stderr}")
+                if res_mux.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+                    raise LipSyncMultiplexError(f"FFmpeg multiplexing failed: {res_mux.stderr}")
 
             # Validate generated video output
             val_cap = cv2.VideoCapture(str(out_path))
@@ -1651,14 +2023,21 @@ class LipSyncService:
                 fps=fps,
                 duration_seconds=duration_sec,
                 processing_time_seconds=elapsed,
+                modifies_mouth_pixels=bool(frames_animated > 0),
                 diagnostic_info={
-                    "mode": "wav2lip_neural_inference",
+                    "mode": "wav2lip_neural_inference" if frames_animated > 0 else "wav2lip_no_face_preserved",
                     "batch_size": eff_batch_size,
                     "resolution": f"{frame_w}x{frame_h}",
                     "fps": round(fps, 2),
                     "ffmpeg_preset": eff_preset,
                     "audio_bitrate": eff_bitrate,
-                    "multi_speaker_tracking": has_multi_speaker_tracking
+                    "multi_speaker_tracking": has_multi_speaker_tracking,
+                    "frames_animated": frames_animated,
+                    "frames_preserved_untouched": frames_preserved_untouched,
+                    "frames_skipped_silence": frames_skipped_silence,
+                    "frames_skipped_no_face": frames_skipped_no_face,
+                    "frames_skipped_low_confidence": frames_skipped_low_confidence,
+                    "frames_skipped_ambiguous": frames_skipped_ambiguous,
                 }
             )
 
@@ -1888,4 +2267,117 @@ class LipSyncService:
             logger.info(f"Lip-sync validation report saved to: {output_report_path} (Status: {overall_status})")
 
         return full_report
+
+    def evaluate_lipsync_visual_quality(
+        self,
+        original_video_path: str,
+        dubbed_video_path: str,
+        max_sample_frames: int = 120
+    ) -> Dict[str, Any]:
+        """
+        Quantifies visual quality preservation and mouth-region fidelity between original and dubbed videos:
+        - upper_face_psnr_db: PSNR across non-mouth face & background regions (proving zero identity warp).
+        - mouth_sharpness_laplacian: Mean Laplacian variance ratio (dubbed vs original) in lower-face mouth ROI.
+        - temporal_flicker_score: Mean frame-to-frame luminance delta inside the mouth ROI.
+        """
+        cap_orig = cv2.VideoCapture(str(original_video_path))
+        cap_dub = cv2.VideoCapture(str(dubbed_video_path))
+        if not cap_orig.isOpened() or not cap_dub.isOpened():
+            if cap_orig.isOpened():
+                cap_orig.release()
+            if cap_dub.isOpened():
+                cap_dub.release()
+            return {
+                "frames_evaluated": 0,
+                "upper_face_psnr_db": 0.0,
+                "mouth_sharpness_laplacian": 0.0,
+                "mouth_sharpness_ratio": 0.0,
+                "temporal_flicker_score": 0.0,
+                "error": "Could not open original or dubbed video stream.",
+            }
+
+        n_orig = int(cap_orig.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        n_dub = int(cap_dub.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        total = min(n_orig, n_dub)
+        if total <= 0:
+            cap_orig.release()
+            cap_dub.release()
+            return {
+                "frames_evaluated": 0,
+                "upper_face_psnr_db": 0.0,
+                "mouth_sharpness_laplacian": 0.0,
+                "mouth_sharpness_ratio": 0.0,
+                "temporal_flicker_score": 0.0,
+                "error": "No overlapping frames to evaluate.",
+            }
+
+        step = max(1, total // max(1, max_sample_frames))
+        upper_psnrs: List[float] = []
+        dub_laps: List[float] = []
+        orig_laps: List[float] = []
+        mouth_deltas: List[float] = []
+        prev_mouth_luma: Optional[float] = None
+        faces_evaluated = 0
+        frames_evaluated = 0
+
+        for idx in range(0, total, step):
+            cap_orig.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            cap_dub.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            r1, f_orig = cap_orig.read()
+            r2, f_dub = cap_dub.read()
+            if not r1 or not r2 or f_orig is None or f_dub is None:
+                continue
+            if f_orig.shape != f_dub.shape:
+                f_dub = cv2.resize(f_dub, (f_orig.shape[1], f_orig.shape[0]))
+
+            frames_evaluated += 1
+            bbox = self.face_detector.detect_face_bbox(f_orig)
+            if bbox is not None:
+                faces_evaluated += 1
+                x1, y1, x2, y2 = bbox
+                bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+                upper_end = min(y2, y1 + max(1, int(0.55 * bh)))
+                u_o = f_orig[y1:upper_end, x1:x2].astype(np.float32)
+                u_d = f_dub[y1:upper_end, x1:x2].astype(np.float32)
+                mse = float(np.mean((u_o - u_d) ** 2))
+                upper_psnrs.append(50.0 if mse < 1e-6 else float(10.0 * np.log10((255.0 ** 2) / mse)))
+
+                my1 = min(y2 - 2, y1 + int(0.58 * bh))
+                my2 = min(f_orig.shape[0], y1 + int(0.92 * bh))
+                mx1 = max(0, x1 + int(0.22 * bw))
+                mx2 = min(f_orig.shape[1], x2 - int(0.22 * bw))
+                if mx2 - mx1 >= 8 and my2 - my1 >= 8:
+                    g_o = cv2.cvtColor(f_orig[my1:my2, mx1:mx2], cv2.COLOR_BGR2GRAY)
+                    g_d = cv2.cvtColor(f_dub[my1:my2, mx1:mx2], cv2.COLOR_BGR2GRAY)
+                    orig_laps.append(float(cv2.Laplacian(g_o, cv2.CV_64F).var()))
+                    dub_laps.append(float(cv2.Laplacian(g_d, cv2.CV_64F).var()))
+                    mean_l = float(np.mean(g_d))
+                    if prev_mouth_luma is not None:
+                        mouth_deltas.append(abs(mean_l - prev_mouth_luma))
+                    prev_mouth_luma = mean_l
+                else:
+                    prev_mouth_luma = None
+            else:
+                prev_mouth_luma = None
+                upper_h = max(1, f_orig.shape[0] // 2)
+                mse = float(np.mean((f_orig[:upper_h].astype(np.float32) - f_dub[:upper_h].astype(np.float32)) ** 2))
+                upper_psnrs.append(50.0 if mse < 1e-6 else float(10.0 * np.log10((255.0 ** 2) / mse)))
+
+        cap_orig.release()
+        cap_dub.release()
+
+        mean_psnr = round(float(np.mean(upper_psnrs)), 2) if upper_psnrs else 0.0
+        mean_dub_lap = round(float(np.mean(dub_laps)), 2) if dub_laps else 0.0
+        mean_orig_lap = float(np.mean(orig_laps)) if orig_laps else 0.0
+        sharp_ratio = round(mean_dub_lap / max(1e-6, mean_orig_lap), 3) if mean_orig_lap > 0 else 1.0
+        flicker = round(float(np.mean(mouth_deltas)), 2) if mouth_deltas else 0.0
+
+        return {
+            "frames_evaluated": frames_evaluated,
+            "faces_evaluated": faces_evaluated,
+            "upper_face_psnr_db": mean_psnr,
+            "mouth_sharpness_laplacian": mean_dub_lap,
+            "mouth_sharpness_ratio": sharp_ratio,
+            "temporal_flicker_score": flicker,
+        }
 

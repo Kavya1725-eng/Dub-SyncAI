@@ -36,6 +36,45 @@ class DurationController:
     SAMPLE_RATE = 16000
 
     @classmethod
+    def _compress_internal_pauses(
+        cls,
+        y: np.ndarray,
+        sr: int,
+        max_pause_sec: float = 0.12,
+        target_pause_sec: float = 0.04,
+        top_db: float = 30.0
+    ) -> Tuple[np.ndarray, float]:
+        """
+        Compresses excessive internal silences and trims leading/trailing silence
+        without truncating any active voiced speech frames.
+        Returns (compacted_waveform, removed_silence_seconds).
+        """
+        if len(y) == 0:
+            return y, 0.0
+
+        intervals = librosa.effects.split(y, top_db=top_db, frame_length=512, hop_length=128)
+        if len(intervals) == 0:
+            return y, 0.0
+
+        max_pause_samples = int(max_pause_sec * sr)
+        target_pause_samples = int(target_pause_sec * sr)
+        pieces: List[np.ndarray] = []
+
+        for idx, (s_idx, e_idx) in enumerate(intervals):
+            if idx > 0:
+                prev_end = intervals[idx - 1][1]
+                gap_len = s_idx - prev_end
+                if gap_len > max_pause_samples:
+                    pieces.append(np.zeros(target_pause_samples, dtype=np.float32))
+                elif gap_len > 0:
+                    pieces.append(y[prev_end:s_idx])
+            pieces.append(y[s_idx:e_idx])
+
+        compacted = np.concatenate(pieces).astype(np.float32) if pieces else y
+        removed_sec = max(0.0, (len(y) - len(compacted)) / float(sr))
+        return compacted, removed_sec
+
+    @classmethod
     def fit_audio_to_duration(
         cls,
         input_audio_path: str,
@@ -47,22 +86,12 @@ class DurationController:
         allow_pause_redistribution: bool = True
     ) -> Dict[str, Any]:
         """
-        Adjusts synthesized audio chunk to match target duration precisely.
-        Enforces preferred stretching range (0.85x - 1.15x). If the required stretch factor
-        is outside the safe range, it avoids aggressive unnatural warping and instead
-        redistributes micro-pauses or clamps the tempo factor safely.
-
-        Args:
-            input_audio_path: Path to raw synthesized WAV chunk.
-            output_audio_path: Destination path for duration-fitted WAV chunk.
-            target_duration: Target speaking interval duration in seconds.
-            target_start: Start timestamp on master timeline.
-            target_end: End timestamp on master timeline.
-            speaker_id: ID of the speaker for metadata.
-            allow_pause_redistribution: Whether to adjust pauses when duration exceeds safe bounds.
-
-        Returns:
-            Dict containing segment timing metrics and speed factor.
+        Adjusts synthesized audio chunk to match target duration while strictly
+        prohibiting mid-word or sentence-end truncation.
+        Enforces preferred stretching range (0.85x - 1.15x), compresses excess internal
+        dead air first when needed, and preserves full sentence waveforms if a segment
+        still exceeds its nominal window (recording overflow metadata for downstream
+        pause absorption / boundary reallocation).
         """
         if not os.path.exists(input_audio_path):
             raise FileNotFoundError(f"Input audio for duration control not found: {input_audio_path}")
@@ -79,42 +108,103 @@ class DurationController:
             y = np.zeros(int(target_duration * sr), dtype=np.float32)
             raw_duration = target_duration
 
-        # Calculate required raw rate
+        # Step 1: If audio exceeds target_duration, first compress internal dead air / leading-trailing silence
+        pause_removed_sec = 0.0
+        y_work = y
+        if raw_duration > target_duration and allow_pause_redistribution:
+            y_compact, pause_removed_sec = cls._compress_internal_pauses(y, sr)
+            if len(y_compact) > int(0.05 * sr):
+                y_work = y_compact
+
+        effective_duration = len(y_work) / sr
+
+        # Step 2: Calculate required rate on active speech
         # rate > 1.0 means speed up (shorten), rate < 1.0 means slow down (lengthen)
-        raw_rate = raw_duration / target_duration
+        raw_rate = effective_duration / target_duration
         clamped_rate = float(np.clip(raw_rate, cls.MIN_RATE, cls.MAX_RATE))
         was_clamped = abs(raw_rate - clamped_rate) > 1e-4
 
-        # Apply pitch-preserving time stretching if rate != 1.0
+        # Step 3: Apply pitch-preserving time stretching if rate != 1.0
         if abs(clamped_rate - 1.0) > 0.02:
-            try:
-                y_stretched = librosa.effects.time_stretch(y, rate=clamped_rate)
-            except Exception as e:
-                logger.warning(f"librosa time_stretch failed ({e}); using phase vocoder fallback")
-                D = librosa.stft(y)
-                D_fast = librosa.phase_vocoder(D, rate=clamped_rate)
-                y_stretched = librosa.istft(D_fast, length=int(len(y) / clamped_rate))
+            target_len = max(1, int(round(len(y_work) / clamped_rate)))
+            if len(y_work) < 512:
+                x_old = np.linspace(0.0, 1.0, num=len(y_work), dtype=np.float64)
+                x_new = np.linspace(0.0, 1.0, num=target_len, dtype=np.float64)
+                y_stretched = np.interp(x_new, x_old, y_work).astype(y_work.dtype)
+            elif len(y_work) < 2048:
+                try:
+                    n_fft = min(512, max(128, 1 << (len(y_work).bit_length() - 2)))
+                    D = librosa.stft(y_work, n_fft=n_fft)
+                    if D.shape[-1] < 2:
+                        raise ValueError("insufficient STFT frames for phase_vocoder")
+                    D_fast = librosa.phase_vocoder(D, rate=clamped_rate)
+                    y_stretched = librosa.istft(D_fast, length=target_len, n_fft=n_fft)
+                except Exception as pv_err:
+                    logger.warning(
+                        f"Short-segment phase_vocoder skipped ({len(y_work)} samples: {pv_err}); "
+                        "using linear time-scale fallback"
+                    )
+                    x_old = np.linspace(0.0, 1.0, num=len(y_work), dtype=np.float64)
+                    x_new = np.linspace(0.0, 1.0, num=target_len, dtype=np.float64)
+                    y_stretched = np.interp(x_new, x_old, y_work).astype(y_work.dtype)
+            else:
+                try:
+                    y_stretched = librosa.effects.time_stretch(y_work, rate=clamped_rate)
+                except Exception as e:
+                    logger.warning(f"librosa time_stretch failed ({e}); using safe phase vocoder fallback")
+                    try:
+                        D = librosa.stft(y_work)
+                        if D.shape[-1] < 2:
+                            raise ValueError("insufficient STFT frames for phase_vocoder")
+                        D_fast = librosa.phase_vocoder(D, rate=clamped_rate)
+                        y_stretched = librosa.istft(D_fast, length=target_len)
+                    except Exception as pv_err:
+                        logger.warning(
+                            f"phase_vocoder fallback skipped ({len(y_work)} samples: {pv_err}); "
+                            "using linear time-scale fallback"
+                        )
+                        x_old = np.linspace(0.0, 1.0, num=len(y_work), dtype=np.float64)
+                        x_new = np.linspace(0.0, 1.0, num=target_len, dtype=np.float64)
+                        y_stretched = np.interp(x_new, x_old, y_work).astype(y_work.dtype)
         else:
-            y_stretched = y
+            y_stretched = y_work
             clamped_rate = 1.0
 
-        current_stretched_duration = len(y_stretched) / sr
         target_samples = int(round(target_duration * sr))
+        cannot_fit_naturally = False
+        overflow_seconds = 0.0
 
-        # Final micro-alignment & pause redistribution (pad silence if shorter, or trim trailing silence if longer)
+        # Step 4: Micro-alignment WITHOUT truncating active spoken words
         if len(y_stretched) < target_samples:
             pad_len = target_samples - len(y_stretched)
             y_final = np.pad(y_stretched, (0, pad_len), mode="constant")
         elif len(y_stretched) > target_samples:
-            if was_clamped and allow_pause_redistribution:
-                # If clamped, avoid harsh audio cut; safely fit audio or apply crossfade
-                fade_len = min(int(0.02 * sr), target_samples)
+            excess_samples = len(y_stretched) - target_samples
+            tail_slice = y_stretched[target_samples:]
+            tail_rms = float(np.sqrt(np.mean(tail_slice ** 2))) if len(tail_slice) > 0 else 0.0
+
+            # Trim ONLY if the excess is pure trailing silence OR tiny STFT frame rounding (<30ms when not clamped)
+            if tail_rms < 0.008 or (not was_clamped and excess_samples <= int(0.03 * sr)):
                 y_final = y_stretched[:target_samples].copy()
+                fade_len = min(int(0.012 * sr), len(y_final))
                 if fade_len > 0:
-                    fade_curve = np.linspace(1.0, 0.0, fade_len)
+                    fade_curve = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_len)))
                     y_final[-fade_len:] *= fade_curve
             else:
-                y_final = y_stretched[:target_samples]
+                # Active speech exceeds target_duration even after pause compression + 1.15x speed-up.
+                # Preserve the COMPLETE spoken sentence so zero words or endings are cut off.
+                cannot_fit_naturally = True
+                overflow_seconds = round(excess_samples / float(sr), 3)
+                y_final = y_stretched.copy()
+                fade_len = min(int(0.012 * sr), len(y_final))
+                if fade_len > 0:
+                    fade_curve = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_len)))
+                    y_final[-fade_len:] *= fade_curve
+                logger.info(
+                    f"[DurationController] Preserved full utterance for [{speaker_id}] "
+                    f"(target={target_duration:.2f}s, preserved={len(y_final)/sr:.2f}s, overflow=+{overflow_seconds:.2f}s) "
+                    f"to prevent word truncation."
+                )
         else:
             y_final = y_stretched
 
@@ -136,6 +226,11 @@ class DurationController:
             "raw_speed_factor": round(raw_rate, 3),
             "speed_factor": round(clamped_rate, 3),
             "was_clamped": was_clamped,
+            "cannot_fit_naturally": cannot_fit_naturally,
+            "sentence_truncated": False,
+            "overflow_seconds": overflow_seconds,
+            "overflow_ms": round(overflow_seconds * 1000.0, 2),
+            "internal_pause_removed_sec": round(pause_removed_sec, 3),
             "timing_error_ms": timing_error_ms,
             "target_start": round(target_start, 3),
             "target_end": round(target_start + final_duration, 3),

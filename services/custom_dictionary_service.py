@@ -391,6 +391,127 @@ class CustomDictionaryService:
 
         return normalized, applied_replacements
 
+    def find_matching_entries(
+        self,
+        text: str,
+        target_language: str,
+        user_id: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Identifies custom dictionary entries present in the English source text without
+        mutating the source string (keeping NMT input 100% pure English).
+        """
+        if not text:
+            return []
+
+        target_lang = target_language.lower().strip()
+        if target_lang in ("hindi", "hi"):
+            target_lang = "hi"
+        elif target_lang in ("kannada", "kn"):
+            target_lang = "kn"
+
+        entries = self.get_entries(user_id=user_id, target_language=target_lang, enabled_only=True)
+        if not entries:
+            return []
+
+        entries.sort(key=lambda e: len(e.source_term), reverse=True)
+        matched: List[Dict[str, Any]] = []
+        covered_spans: List[Tuple[int, int]] = []
+
+        for entry in entries:
+            pattern_flags = 0 if entry.case_sensitive else re.IGNORECASE
+            escaped_term = re.escape(entry.source_term)
+            if re.match(r'^\w.*\w$', entry.source_term):
+                pattern = rf'\b{escaped_term}\b'
+            else:
+                pattern = escaped_term
+
+            term_matches = list(re.finditer(pattern, text, flags=pattern_flags))
+            non_overlapping = []
+            for m in term_matches:
+                s_idx, e_idx = m.span()
+                if any(not (e_idx <= cs or s_idx >= ce) for cs, ce in covered_spans):
+                    continue
+                covered_spans.append((s_idx, e_idx))
+                non_overlapping.append(m)
+
+            if non_overlapping:
+                matched.append({
+                    "entry_id": entry.id,
+                    "source_term": entry.source_term,
+                    "replacement_term": entry.replacement_term,
+                    "case_sensitive": bool(entry.case_sensitive),
+                    "match_count": len(non_overlapping),
+                    "target_language": entry.target_language,
+                })
+
+        return matched
+
+    def enforce_glossary_on_translation(
+        self,
+        source_text: str,
+        translated_text: str,
+        target_language: str,
+        user_id: Optional[int] = None
+    ) -> Tuple[str, List[Dict[str, Any]]]:
+        """
+        Applies custom dictionary glossary terms AFTER neural translation on clean English input.
+        Replaces any untranslated source terms or canonical NMT literal variants in the target
+        translation with the user/domain-approved target replacement_term, while preserving the
+        original English transcript untouched.
+        """
+        if not translated_text or not source_text:
+            return translated_text, []
+
+        matched_entries = self.find_matching_entries(
+            text=source_text,
+            target_language=target_language,
+            user_id=user_id
+        )
+        if not matched_entries:
+            return translated_text, []
+
+        updated = translated_text
+        applied: List[Dict[str, Any]] = []
+
+        # Common literal NMT renderings of protected multi-word English technical phrases
+        known_literal_variants: Dict[str, List[str]] = {
+            "neural network": ["तंत्रिका नेटवर्क", "तंत्रिका जाल", "ನ್ಯೂರಲ್ ಜಾಲ", "ನರಮಂಡಲ ಜಾಲ"],
+            "deep learning": ["गहन शिक्षण", "गहरी सीख", "ಆಳವಾದ ಕಲಿಕೆ", "ಗಹನ ಕಲಿಕೆ"],
+            "machine learning": ["मशीनी शिक्षा", "ಯಂತ್ರ ಕಲಿಕೆ"],
+            "artificial intelligence": ["कृत्रिम होशियारी", "ಕೃತಕ ಬುದ್ಧಿಮತ್ತೆ"],
+            "speech recognition": ["भाषण पहचान", "ಮಾತು ಗುರುತಿಸುವಿಕೆ"],
+            "lip synchronization": ["होंठ सिंक्रोनाइज़ेशन", "ತುಟಿ ಸಿಂಕ್ರೊನೈಸೇಶನ್"],
+        }
+
+        for item in matched_entries:
+            src_term = item["source_term"]
+            rep_term = item["replacement_term"]
+            flags = 0 if item["case_sensitive"] else re.IGNORECASE
+
+            if rep_term in updated:
+                applied.append(item)
+                continue
+
+            escaped_src = re.escape(src_term)
+            src_pat = rf'\b{escaped_src}\b' if re.match(r'^\w.*\w$', src_term) else escaped_src
+            if re.search(src_pat, updated, flags=flags):
+                updated = re.sub(src_pat, rep_term, updated, flags=flags)
+                applied.append(item)
+                continue
+
+            # Replace literal MT paraphrase when source term was present and glossary requires exact term
+            variants = known_literal_variants.get(src_term.lower(), [])
+            variant_replaced = False
+            for var in variants:
+                if var in updated:
+                    updated = updated.replace(var, rep_term)
+                    variant_replaced = True
+            if variant_replaced:
+                applied.append(item)
+
+        return updated, applied
+
     def import_from_csv(self, csv_content: str, user_id: Optional[int] = None) -> Dict[str, Any]:
         """
         Imports dictionary entries from a CSV string.

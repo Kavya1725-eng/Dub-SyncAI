@@ -43,6 +43,11 @@ class XTTSService(BaseTTS):
     def provider_name(self) -> str:
         return "xtts"
 
+    def is_available(self) -> bool:
+        """Returns True only if Coqui XTTS-v2 (`TTS` package) is genuinely installed."""
+        import importlib.util
+        return importlib.util.find_spec("TTS") is not None
+
     def synthesize_speech(
         self,
         text: str,
@@ -65,7 +70,7 @@ class XTTSService(BaseTTS):
                 f"Target language '{norm_lang}' is not supported by standard XTTS-v2 model. "
                 f"Routing to specialized IndicTTSService."
             )
-            return self.indic_fallback.synthesize_speech(
+            fb_res = self.indic_fallback.synthesize_speech(
                 text=text,
                 target_language=norm_lang,
                 output_path=output_path,
@@ -74,6 +79,10 @@ class XTTSService(BaseTTS):
                 gender=gender,
                 target_duration=target_duration
             )
+            fb_res["is_fallback"] = True
+            fb_res["fallback_reason"] = f"xtts_v2_unsupported_language_{norm_lang}"
+            fb_res["actual_inference_device"] = fb_res.get("actual_inference_device", "cpu")
+            return fb_res
 
         # Try XTTS-v2 synthesis if TTS package is installed
         try:
@@ -123,21 +132,27 @@ class XTTSService(BaseTTS):
                     pass
 
             final_info = sf.info(output_path)
+            dev_str = str(self.device.type if hasattr(self.device, "type") else self.device)
+            used_cloning = bool(ref_wav and os.path.exists(ref_wav))
             return {
                 "status": "success",
                 "output_path": output_path,
                 "duration": final_info.duration,
                 "sample_rate": self.sample_rate,
                 "channels": 1,
-                "voice_id": "xtts_cloned",
+                "voice_id": "xtts_cloned" if used_cloning else "xtts_default",
+                "real_provider": "xtts_v2",
+                "is_fallback": False,
+                "voice_generation_mode": "actual_voice_cloning" if used_cloning else "speaker_conditioned_tts",
                 "language": norm_lang,
-                "device": self.device,
+                "device": dev_str,
+                "actual_inference_device": dev_str,
                 "timing_meta": timing_meta
             }
 
         except Exception as e:
             logger.warning(f"XTTS synthesis unavailable ({e}). Falling back to IndicTTSService.")
-            return self.indic_fallback.synthesize_speech(
+            fb_res = self.indic_fallback.synthesize_speech(
                 text=text,
                 target_language=norm_lang,
                 output_path=output_path,
@@ -146,3 +161,7 @@ class XTTSService(BaseTTS):
                 gender=gender,
                 target_duration=target_duration
             )
+            fb_res["is_fallback"] = True
+            fb_res["fallback_reason"] = f"xtts_unavailable: {e}"
+            fb_res["actual_inference_device"] = fb_res.get("actual_inference_device", "cpu")
+            return fb_res

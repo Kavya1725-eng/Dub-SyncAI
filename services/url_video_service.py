@@ -34,6 +34,7 @@ import requests
 
 from utils.logger import logger
 from config import BaseConfig
+from services.upload_service import format_size_limit
 
 
 # ==============================================================================
@@ -330,7 +331,7 @@ class DirectVideoAdapter(BaseURLAdapter):
                 total_size = int(r.headers.get("Content-Length", 0))
                 if total_size > max_size_bytes:
                     raise VideoSizeLimitExceededError(
-                        f"Video file size ({total_size / (1024*1024):.1f}MB) exceeds the maximum allowed limit ({max_size_bytes / (1024*1024):.1f}MB)."
+                        f"Video file size ({format_size_limit(total_size)}) exceeds the maximum allowed limit ({format_size_limit(max_size_bytes)})."
                     )
 
                 downloaded = 0
@@ -341,7 +342,7 @@ class DirectVideoAdapter(BaseURLAdapter):
                             downloaded += len(chunk)
                             if downloaded > max_size_bytes:
                                 raise VideoSizeLimitExceededError(
-                                    f"Download exceeded maximum size limit of {max_size_bytes / (1024*1024):.1f}MB."
+                                    f"Download exceeded maximum size limit of {format_size_limit(max_size_bytes)}."
                                 )
                             if total_size > 0 and progress_callback:
                                 pct = 10 + int((downloaded / total_size) * 75)
@@ -372,9 +373,135 @@ class DirectVideoAdapter(BaseURLAdapter):
 class YtDlpBaseAdapter(BaseURLAdapter):
     """Base class leveraging yt-dlp for supported public social platforms."""
 
+    @staticmethod
+    def _classify_ytdlp_error(exc: Exception, provider_name: str, action: str = "import") -> Tuple[str, bool]:
+        """
+        Classify a yt-dlp/network exception into a clear user-facing message
+        and whether it is transient/retryable. Never labels every failure as private.
+        """
+        raw = str(exc or "").strip()
+        low = raw.lower()
+        platform = "YouTube" if provider_name == "youtube" else provider_name.capitalize()
+
+        # 1. Anti-bot / CAPTCHA / automated-access verification gate (NOT a private video!)
+        if (
+            "not a bot" in low
+            or "confirm you're not a bot" in low
+            or "confirm you’re not a bot" in low
+            or "captcha" in low
+            or "bot detection" in low
+        ):
+            return (
+                f"{platform} temporarily requested bot verification (\"Sign in to confirm you're not a bot\") "
+                "for automated requests from this network. This does not necessarily mean the video is private. "
+                "Please wait and try again later, or upload the MP4 file directly.",
+                False,
+            )
+
+        # 2. Age-restricted / members-only / login-required
+        if (
+            "age-restricted" in low
+            or "confirm your age" in low
+            or "members-only" in low
+            or "join this channel" in low
+            or "login required" in low
+            or "requires authentication" in low
+            or "sign in to view" in low
+        ):
+            return (
+                f"This {platform} video is age-restricted, members-only, or login-required and cannot be imported.",
+                False,
+            )
+
+        # 3. Genuinely private video
+        if "private video" in low or "this video is private" in low or "is private" in low:
+            return (
+                f"This {platform} video is private and cannot be imported.",
+                False,
+            )
+
+        # 4. Copyright / DRM protection
+        if "drm" in low or "copyright" in low or "protected by drm" in low:
+            return (
+                f"This {platform} video cannot be imported due to DRM or copyright protection.",
+                False,
+            )
+
+        # 5. FFmpeg / stream merge / postprocessing failure
+        if "merging of multiple formats" in low or "ffmpeg" in low or "ffprobe" in low or "postprocessing" in low:
+            return (
+                "FFmpeg failed to merge or verify the downloaded video and audio streams. "
+                "Please try again or upload the MP4 file directly.",
+                False,
+            )
+
+        # 6. Network timeout / transient connection errors (retryable once)
+        if (
+            "timed out" in low
+            or "timeout" in low
+            or "connection reset" in low
+            or "connection aborted" in low
+            or "remote end closed" in low
+            or "temporarily unavailable" in low
+            or "temporary failure" in low
+            or "http error 502" in low
+            or "http error 503" in low
+            or "http error 504" in low
+            or "http error 429" in low
+            or "too many requests" in low
+            or "urlopen error" in low
+            or "name or service not known" in low
+            or "getaddrinfo failed" in low
+            or "ssl:" in low
+            or "tls" in low
+        ):
+            return (
+                f"Network timeout or connection error while trying to {action} from {platform}. Please try again.",
+                True,
+            )
+
+        # 7. Unavailable / deleted / invalid video ID
+        if (
+            "video unavailable" in low
+            or "has been removed" in low
+            or "deleted" in low
+            or "does not exist" in low
+            or "incomplete youtube id" in low
+            or "truncated id" in low
+            or "not found" in low
+            or "http error 404" in low
+            or "unavailable" in low
+        ):
+            return (
+                f"This {platform} video is unavailable, deleted, or the video URL is invalid.",
+                False,
+            )
+
+        # 8. Extractor / format parsing failure
+        if (
+            "unable to extract" in low
+            or "extractor" in low
+            or "player response" in low
+            or "nsig" in low
+            or "no video formats found" in low
+            or "requested format is not available" in low
+        ):
+            return (
+                f"{platform} extractor failed to read metadata or playable streams for this URL. "
+                "Please verify the link or upload the MP4 file directly.",
+                False,
+            )
+
+        # 9. Generic download / inspection failure (do NOT mislabel as private)
+        return (
+            f"Unable to {action} this video from {platform} due to a download failure. "
+            "Please check the link and try again, or upload the MP4 file directly.",
+            False,
+        )
+
     def _build_ydl_options(self, target_template: str, max_size_bytes: int, timeout_seconds: int) -> Dict[str, Any]:
-        """Builds hardened, sandboxed yt-dlp options."""
-        return {
+        """Builds hardened, sandboxed yt-dlp options with verified bundled FFmpeg location."""
+        opts: Dict[str, Any] = {
             "outtmpl": target_template,
             "format": "bestvideo[vcodec^=avc1][height<=720]+bestaudio[acodec^=mp4a]/bestvideo[height<=720]+bestaudio/best[ext=mp4][height<=720]/best[height<=720]/best",
             "noplaylist": True,
@@ -388,6 +515,16 @@ class YtDlpBaseAdapter(BaseURLAdapter):
             "no_color": True,
             "geo_bypass": True,
         }
+        try:
+            from utils.ffmpeg_utils import get_ffmpeg_executable
+            ffmpeg_exe = get_ffmpeg_executable()
+            if ffmpeg_exe:
+                opts["ffmpeg_location"] = ffmpeg_exe
+        except Exception as ff_err:
+            logger.warning(f"Bundled FFmpeg unavailable for yt-dlp merge ({ff_err}); falling back to single-file formats.")
+            opts["format"] = "best[ext=mp4][height<=720]/best[ext=mp4]/best[height<=720]/best"
+            opts.pop("merge_output_format", None)
+        return opts
 
     def _execute_ytdlp_download(
         self,
@@ -422,86 +559,83 @@ class YtDlpBaseAdapter(BaseURLAdapter):
 
         ydl_opts["progress_hooks"] = [_ydl_progress_hook]
 
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                if not info:
-                    raise VideoDownloadError("Could not retrieve video information from the provided URL.")
+        max_attempts = 2
+        for attempt in range(max_attempts):
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                    if not info:
+                        raise VideoDownloadError("Could not retrieve video information from the provided URL.")
 
-                raw_filename = ydl.prepare_filename(info)
-                
-                # Resolve final output path (may have been remuxed to .mp4)
-                candidate_paths = [
-                    Path(raw_filename),
-                    Path(raw_filename.rsplit(".", 1)[0] + ".mp4"),
-                    target_dir / f"{provider_name}_{unique_id}.mp4"
-                ]
+                    raw_filename = ydl.prepare_filename(info)
 
-                final_path = None
-                for cand in candidate_paths:
-                    if cand.exists() and cand.stat().st_size > 0:
-                        final_path = cand
-                        break
+                    # Resolve final output path (may have been remuxed to .mp4)
+                    candidate_paths = [
+                        Path(raw_filename),
+                        Path(raw_filename.rsplit(".", 1)[0] + ".mp4"),
+                        target_dir / f"{provider_name}_{unique_id}.mp4"
+                    ]
 
-                if not final_path:
-                    # Search folder for matching unique_id
-                    matches = list(target_dir.glob(f"{provider_name}_{unique_id}*"))
-                    if matches and matches[0].stat().st_size > 0:
-                        final_path = matches[0]
+                    final_path = None
+                    for cand in candidate_paths:
+                        if cand.exists() and cand.stat().st_size > 0:
+                            final_path = cand
+                            break
 
-                if not final_path or not final_path.exists() or final_path.stat().st_size == 0:
-                    raise VideoDownloadError("Video file was not created or is empty after download.")
+                    if not final_path:
+                        matches = list(target_dir.glob(f"{provider_name}_{unique_id}*"))
+                        if matches and matches[0].stat().st_size > 0:
+                            final_path = matches[0]
 
-                # Check filesize limit
-                actual_size = final_path.stat().st_size
-                if actual_size > max_size_bytes:
-                    final_path.unlink(missing_ok=True)
-                    raise VideoSizeLimitExceededError(
-                        f"Downloaded video size ({actual_size / (1024*1024):.1f}MB) exceeds limit of {max_size_bytes / (1024*1024):.1f}MB."
+                    if not final_path or not final_path.exists() or final_path.stat().st_size == 0:
+                        raise VideoDownloadError("Video file was not created or is empty after download.")
+
+                    # Check filesize limit
+                    actual_size = final_path.stat().st_size
+                    if actual_size > max_size_bytes:
+                        final_path.unlink(missing_ok=True)
+                        raise VideoSizeLimitExceededError(
+                            f"Downloaded video size ({format_size_limit(actual_size)}) exceeds limit of {format_size_limit(max_size_bytes)}."
+                        )
+
+                    title = str(info.get("title", f"{provider_name.capitalize()}_Video_{unique_id}"))
+                    duration = float(info.get("duration", 0.0) or 0.0)
+                    thumb = str(info.get("thumbnail", ""))
+
+                    logger.info(
+                        f"Successfully ingested {provider_name} video: '{title}' -> {final_path.name} "
+                        f"({actual_size} bytes, duration: {duration:.1f}s)"
                     )
 
-                title = str(info.get("title", f"{provider_name.capitalize()}_Video_{unique_id}"))
-                duration = float(info.get("duration", 0.0) or 0.0)
-                thumb = str(info.get("thumbnail", ""))
+                    return URLVideoMetadata(
+                        url=url,
+                        provider=provider_name,
+                        title=title,
+                        original_filename=final_path.name,
+                        downloaded_path=str(final_path),
+                        file_size_bytes=actual_size,
+                        duration_seconds=duration,
+                        thumbnail_url=thumb,
+                        is_downloaded=True,
+                        details={"extractor": info.get("extractor", provider_name)}
+                    )
 
-                logger.info(
-                    f"Successfully ingested {provider_name} video: '{title}' -> {final_path.name} "
-                    f"({actual_size} bytes, duration: {duration:.1f}s)"
-                )
-
-                return URLVideoMetadata(
-                    url=url,
-                    provider=provider_name,
-                    title=title,
-                    original_filename=final_path.name,
-                    downloaded_path=str(final_path),
-                    file_size_bytes=actual_size,
-                    duration_seconds=duration,
-                    thumbnail_url=thumb,
-                    is_downloaded=True,
-                    details={"extractor": info.get("extractor", provider_name)}
-                )
-
-        except yt_dlp.utils.DownloadError as de:
-            err_msg = str(de).lower()
-            if "private" in err_msg or "login" in err_msg or "permission" in err_msg:
-                raise VideoDownloadError(
-                    "Unable to import this video. The video may be private, login-protected, or restricted by the platform."
-                ) from de
-            elif "drm" in err_msg or "copyright" in err_msg:
-                raise VideoDownloadError(
-                    "Unable to import DRM-protected or copyrighted content from this URL."
-                ) from de
-            elif "unavailable" in err_msg or "not found" in err_msg or "404" in err_msg:
-                raise VideoDownloadError("The video at this URL is unavailable, removed, or not found.") from de
-            else:
-                raise VideoDownloadError(
-                    f"Unable to import this video from {provider_name.capitalize()}: {str(de)}"
-                ) from de
-        except Exception as e:
-            if isinstance(e, (VideoSizeLimitExceededError, VideoDurationExceededError, VideoDownloadError)):
+            except (VideoSizeLimitExceededError, VideoDurationExceededError, VideoDownloadError):
+                for leftover in target_dir.glob(f"{provider_name}_{unique_id}*"):
+                    leftover.unlink(missing_ok=True)
                 raise
-            raise VideoDownloadError(f"Media extraction failed: {str(e)}") from e
+            except Exception as exc:
+                for leftover in target_dir.glob(f"{provider_name}_{unique_id}*"):
+                    leftover.unlink(missing_ok=True)
+                friendly_msg, retryable = self._classify_ytdlp_error(exc, provider_name, action="download")
+                logger.warning(
+                    f"[YTDLP_DOWNLOAD_ERR] provider={provider_name} attempt={attempt+1}/{max_attempts} "
+                    f"retryable={retryable} raw={type(exc).__name__}: {str(exc)[:260]}"
+                )
+                if retryable and attempt + 1 < max_attempts:
+                    time.sleep(1.5)
+                    continue
+                raise VideoDownloadError(friendly_msg) from exc
 
 
 class YouTubeAdapter(YtDlpBaseAdapter):
@@ -519,49 +653,54 @@ class YouTubeAdapter(YtDlpBaseAdapter):
         return "youtube"
 
     def inspect_url(self, url: str, timeout: int = 15) -> URLVideoMetadata:
+        if not any(re.search(pat, url) for pat in self.YT_PATTERNS):
+            raise UnsupportedURLError(
+                "Invalid YouTube URL. Please provide a valid youtube.com/watch?v=..., youtu.be/..., or youtube.com/shorts/... link."
+            )
         try:
             import yt_dlp
-            ydl_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "socket_timeout": timeout,
-                "noplaylist": True,
-                "extract_flat": False,
-            }
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                if not info:
-                    raise VideoDownloadError("Unable to retrieve video information from YouTube.")
-                return URLVideoMetadata(
-                    url=url,
-                    provider="youtube",
-                    title=str(info.get("title") or "YouTube Video"),
-                    original_filename=f"youtube_{info.get('id', 'video')}.mp4",
-                    duration_seconds=float(info.get("duration", 0.0) or 0.0),
-                    thumbnail_url=str(info.get("thumbnail", "")),
-                    is_downloaded=False
-                )
-        except yt_dlp.utils.DownloadError as de:
-            err_msg = str(de).lower()
-            if "private" in err_msg or "sign in" in err_msg or "login" in err_msg or "permission" in err_msg:
-                raise VideoDownloadError(
-                    "Unable to import this video from YouTube. The video may be private, restricted, protected, or unsupported."
-                ) from de
-            elif "unavailable" in err_msg or "not found" in err_msg or "404" in err_msg:
-                raise VideoDownloadError("This YouTube video is unavailable, deleted, or the URL ID is invalid.") from de
-            elif "copyright" in err_msg or "drm" in err_msg:
-                raise VideoDownloadError("This YouTube video cannot be imported due to copyright or DRM protection.") from de
-            else:
-                raise VideoDownloadError(f"Unable to inspect this video from YouTube: {str(de)}") from de
-        except Exception as e:
-            if isinstance(e, URLVideoServiceError):
+        except ImportError as ie:
+            raise VideoDownloadError("yt-dlp is required for YouTube video inspection but is not installed.") from ie
+
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "socket_timeout": timeout,
+            "noplaylist": True,
+            "extract_flat": False,
+        }
+        max_attempts = 2
+        for attempt in range(max_attempts):
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                    if not info:
+                        raise VideoDownloadError("Unable to retrieve video information from YouTube.")
+                    w = int(info.get("width") or 0)
+                    h = int(info.get("height") or 0)
+                    return URLVideoMetadata(
+                        url=url,
+                        provider="youtube",
+                        title=str(info.get("title") or "YouTube Video"),
+                        original_filename=f"youtube_{info.get('id', 'video')}.mp4",
+                        duration_seconds=float(info.get("duration", 0.0) or 0.0),
+                        resolution=(w, h),
+                        thumbnail_url=str(info.get("thumbnail", "")),
+                        is_downloaded=False,
+                        details={"availability": info.get("availability", "public")},
+                    )
+            except URLVideoServiceError:
                 raise
-            err_msg = str(e).lower()
-            if "private" in err_msg or "sign in" in err_msg or "login" in err_msg or "permission" in err_msg:
-                raise VideoDownloadError(
-                    "Unable to import this video from YouTube. The video may be private, restricted, protected, or unsupported."
-                ) from e
-            raise VideoDownloadError(f"Unable to inspect YouTube video: {str(e)}") from e
+            except Exception as exc:
+                friendly_msg, retryable = self._classify_ytdlp_error(exc, "youtube", action="inspect")
+                logger.warning(
+                    f"[YTDLP_INSPECT_ERR] provider=youtube attempt={attempt+1}/{max_attempts} "
+                    f"retryable={retryable} raw={type(exc).__name__}: {str(exc)[:260]}"
+                )
+                if retryable and attempt + 1 < max_attempts:
+                    time.sleep(1.5)
+                    continue
+                raise VideoDownloadError(friendly_msg) from exc
 
     def download_video(
         self,
@@ -738,7 +877,7 @@ class URLVideoService:
         self.target_folder = Path(target_folder or getattr(BaseConfig, "UPLOAD_FOLDER", "uploads")).resolve()
         self.target_folder.mkdir(parents=True, exist_ok=True)
 
-        self.max_size_bytes = int(getattr(BaseConfig, "MAX_URL_VIDEO_SIZE_MB", 50)) * 1024 * 1024
+        self.max_size_bytes = int(getattr(BaseConfig, "MAX_URL_VIDEO_SIZE_MB", 1024)) * 1024 * 1024
         self.max_duration_sec = float(getattr(BaseConfig, "MAX_URL_VIDEO_DURATION_SECONDS", 1500.0))
         self.timeout_sec = int(getattr(BaseConfig, "URL_DOWNLOAD_TIMEOUT_SECONDS", 120))
 
@@ -779,7 +918,9 @@ class URLVideoService:
     def download_video(
         self,
         url: str,
-        progress_callback: Optional[Callable[[str, int], None]] = None
+        progress_callback: Optional[Callable[[str, int], None]] = None,
+        *,
+        require_audio: bool = False,
     ) -> URLVideoMetadata:
         """
         End-to-end secure ingestion workflow:
@@ -843,20 +984,60 @@ class URLVideoService:
                     f"Downloaded file has invalid video dimensions ({width}x{height}, {frame_count} frames)."
                 )
 
-            calc_duration = frame_count / fps if fps > 0 else 0.0
-            actual_duration = metadata.duration_seconds if metadata.duration_seconds > 0 else calc_duration
+            # Verify audio + video streams via FFprobe/FFmpeg inspection
+            has_video = True
+            has_audio = False
+            video_codec = ""
+            audio_codec = ""
+            probed_dur = 0.0
+            try:
+                from utils.ffmpeg_utils import probe_media_info
+                probe = probe_media_info(downloaded_file)
+                has_video = bool(probe.get("has_video", True))
+                has_audio = bool(probe.get("has_audio", False))
+                v_info = probe.get("video") or {}
+                a_info = probe.get("audio") or {}
+                video_codec = str(v_info.get("codec_name") or "")
+                audio_codec = str(a_info.get("codec_name") or "")
+                probed_dur = float(probe.get("duration") or v_info.get("duration") or 0.0)
+                if v_info.get("width") and v_info.get("height"):
+                    width = int(v_info["width"])
+                    height = int(v_info["height"])
+                if v_info.get("fps"):
+                    fps = float(v_info["fps"])
+            except Exception as probe_err:
+                logger.warning(f"Media probe warning on imported URL file '{downloaded_file.name}': {probe_err}")
+                has_audio = False
 
-            # 5. Duration Limit Check
+            if not has_video:
+                downloaded_file.unlink(missing_ok=True)
+                raise CorruptedDownloadedVideoError("Downloaded file does not contain a readable video stream.")
+
+            calc_duration = frame_count / fps if fps > 0 else 0.0
+            actual_duration = probed_dur if probed_dur > 0 else (metadata.duration_seconds if metadata.duration_seconds > 0 else calc_duration)
+
+            # 5. Duration Limit Check (run before optional audio requirement so oversized clips report duration clearly)
             if actual_duration > self.max_duration_sec:
                 downloaded_file.unlink(missing_ok=True)
                 raise VideoDurationExceededError(
                     f"Video duration ({actual_duration:.1f}s) exceeds maximum allowed limit ({self.max_duration_sec:.1f}s)."
                 )
 
+            if require_audio and not has_audio:
+                downloaded_file.unlink(missing_ok=True)
+                raise CorruptedDownloadedVideoError(
+                    "Downloaded video contains no audio stream. Dubbing requires a video with spoken English audio."
+                )
+
             metadata.duration_seconds = actual_duration
             metadata.resolution = (width, height)
             metadata.fps = fps
+            metadata.video_codec = video_codec
+            metadata.audio_codec = audio_codec
             metadata.file_size_bytes = downloaded_file.stat().st_size
+            metadata.is_downloaded = True
+            metadata.details["has_video"] = has_video
+            metadata.details["has_audio"] = has_audio
 
             elapsed = time.time() - t0
             logger.info(

@@ -24,17 +24,18 @@ from services.custom_dictionary_service import (
 )
 
 
+from config import TestingConfig
+
+
 @pytest.fixture
 def app_ctx():
-    """Create Flask app test context."""
-    app = create_app()
-    app.config["TESTING"] = True
+    """Create isolated in-memory Flask app test context (never touches database/dubsync.db)."""
+    app = create_app(TestingConfig)
     with app.app_context():
         db.create_all()
-        CustomDictionaryEntry.query.delete()
-        db.session.commit()
         yield app
         db.session.remove()
+        db.drop_all()
 
 
 @pytest.fixture

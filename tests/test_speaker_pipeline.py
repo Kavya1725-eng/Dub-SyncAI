@@ -249,7 +249,7 @@ class TestDurationController(unittest.TestCase):
         self.assertLessEqual(res["speed_factor"], 0.95)
 
     def test_hard_duration_boundary_clamp(self):
-        """Extreme duration mismatches (e.g. 3.5s for a 1.5s slot) are bounded and trimmed to fit."""
+        """Extreme duration mismatches (e.g. 3.5s active speech in 1.5s slot) clamp speedup at 1.15x without truncating words."""
         src = self._create_wav(3.5)
         out = os.path.join(self.temp_dir.name, "extreme_out.wav")
         res = DurationController.fit_audio_to_duration(
@@ -260,7 +260,11 @@ class TestDurationController(unittest.TestCase):
             target_end=1.5
         )
         self.assertTrue(os.path.exists(out))
-        self.assertAlmostEqual(res["generated_duration"], 1.5, places=1)
+        self.assertTrue(res["was_clamped"])
+        self.assertTrue(res["cannot_fit_naturally"])
+        self.assertAlmostEqual(res["speed_factor"], 1.15, places=2)
+        self.assertAlmostEqual(res["generated_duration"], 3.043, places=1)
+        self.assertGreater(res["overflow_seconds"], 1.4)
 
 
 class TestLipSyncValidationReport(unittest.TestCase):
